@@ -75,6 +75,12 @@ Copy `.env.example` to `.env`:
 - **Vercel**: Import `web/` as the root directory and set `NEXT_PUBLIC_API_URL` to your Render URL.
 
 ## Current eval & test status
-- Automated tests (`uv run pytest`): **91/91 passed** (data layer, domain rules & orders, concurrent double-place atomicity, API isolation, live MCP 2.4.0 client, Genie agent `FakeModel`, and red-team attacks).
-- Eval harness (`evals/results.md`, `local-planner` baseline): **25/25 passed, 0 DB violations, 2.44 avg tool calls**. Re-run with `GEMINI_API_KEY` or `GROQ_API_KEY` set for hosted model numbers.
-- Real bug caught and fixed during build: `api/db.py` previously dropped an injected test DB override when `get_settings()` returned a cached dev URL, causing a test user to persist into the dev DB; fixed with explicit pinning (`_pinned_override`) in `reset_default_db()`. Also caught `mcp==2.4.0` single-use `session_manager.run()` across repeated lifespans and added `DynamicMCPMount`.
+- Automated tests (`uv run pytest`): **91/91 passed** (data layer, domain rules & orders, concurrent double-place atomicity, API isolation, live MCP 2.4.0 client, agent `FakeModel`, and red-team attacks).
+- Live LLM eval (`evals/results.md`, `gemini:gemini-3.5-flash-lite`, throttled `4.5s`/request using real `MCPServer` schemas):
+  - **24/25 passed (96.0%)**, **0 DB-verified constraint violations**
+  - **3.56** avg tool calls/case, **15.9s** avg latency (includes `4.5s` free-tier RPM throttle)
+  - Tokens: **205,629 in / 3,011 out** — **$0.0692** est. paid list price vs **$0.0000** actual free-tier spend
+- Real bugs and failures logged honestly during build:
+  1. **Eval harness empty-schema bug**: `InProcessMCPClient` initially returned empty parameter schemas (`{}`), causing Gemini to pass `restaurant_id` into `add_to_cart`. Fixed with [inprocess_mcp.py](evals/inprocess_mcp.py) reading the real `MCPServer` schemas and Pydantic validation.
+  2. **Checker `?` loophole (Case 4)**: On `"something nice"`, Gemini picked and previewed *Aloo Paratha (Combo)* instead of asking a clarifying question, ending with `"Confirm to proceed?"` — which fooled the initial checker into passing because of `?`. Tightened `evals/checker.py` to require empty cart + zero orders for `asks_clarifying_question`, and honestly marked **Case 4 as FAIL** (`24/25`).
+  3. **DB test pinning & MCP 2.4.0 lifespan**: `api/db.py` previously dropped an injected test DB override when `get_settings()` returned a cached dev URL (fixed with `_pinned_override`). Also caught `mcp==2.4.0` single-use `session_manager.run()` across repeated lifespans (`DynamicMCPMount`) and snake_case `Tool.input_schema`.
