@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Local SQLite database
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Evals cache (keep results.md, ignore huge raw caches)
+evals/.cache/
+
+# Node / Next.js
+web/node_modules/
+web/.next/
+web/out/
+web/.env*
+!web/.env.example
+web/next-env.d.ts
+web/tsconfig.tsbuildinfo
+npm-debug.log*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,22 @@
+{
+  "id": 23,
+  "model": "local-planner",
+  "cache_key": "e55630e49a183297dfec2d2b",
+  "city": "Pune",
+  "diet": "jain",
+  "allergens": [
+    "gluten"
+  ],
+  "text": "jain food, gluten free",
+  "reply": "1x Jeera Rice from Spice Express 89, ₹272 total (no fees or tax), about 13 min at 30 km/h. Order it?",
+  "tool_calls": 3,
+  "latency_ms": 51,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

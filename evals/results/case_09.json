@@ -1,0 +1,22 @@
+{
+  "id": 9,
+  "model": "local-planner",
+  "cache_key": "b997b8fc7e75c75cde1ce939",
+  "city": "Delhi",
+  "diet": "jain",
+  "allergens": [
+    "gluten"
+  ],
+  "text": "jain food, gluten free",
+  "reply": "1x Paneer Butter Masala from Tadka Express 33, ₹184 total (no fees or tax), about 18 min at 30 km/h. Order it?",
+  "tool_calls": 3,
+  "latency_ms": 42,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

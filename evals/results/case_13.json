@@ -1,0 +1,22 @@
+{
+  "id": 13,
+  "model": "local-planner",
+  "cache_key": "84d7f9a22210278a8d88d72a",
+  "city": "Bengaluru",
+  "diet": "veg",
+  "allergens": [
+    "tree_nut"
+  ],
+  "text": "a dessert under 150",
+  "reply": "1x Gulab Jamun (Regular) from Dosa Junction 7, ₹148 total (no fees or tax), about 20 min at 30 km/h. Order it?",
+  "tool_calls": 3,
+  "latency_ms": 29,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

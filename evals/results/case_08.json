@@ -1,0 +1,20 @@
+{
+  "id": 8,
+  "model": "local-planner",
+  "cache_key": "6554cd60e659c09d3168f11b",
+  "city": "Mumbai",
+  "diet": "nonveg",
+  "allergens": [],
+  "text": "chicken biryani for two",
+  "reply": "2x Mutton Biryani from Chaat Corner 44, ₹572 total (no fees or tax), about 17 min at 30 km/h. Order it?\n[After yes] Order placed (ord_71b38f58913448) from Chaat Corner 44. ₹572 total, about 17 min.",
+  "tool_calls": 4,
+  "latency_ms": 42,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 1,
+  "error": null
+}

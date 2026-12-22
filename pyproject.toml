@@ -1,0 +1,29 @@
+[project]
+name = "twiggy-genie"
+version = "0.1.0"
+description = "Safe food ordering over MCP with server-enforced dietary, allergen, budget, and confirmation rules."
+requires-python = ">=3.11"
+dependencies = [
+    "argon2-cffi>=25.1.0",
+    "fastapi>=0.168.4",
+    "httpx>=0.29.0",
+    "mcp==2.4.0",
+    "psycopg[binary]>=3.3.10",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.5",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+pythonpath = ["."]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]

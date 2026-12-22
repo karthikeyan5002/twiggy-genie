@@ -1,0 +1,22 @@
+{
+  "id": 10,
+  "model": "local-planner",
+  "cache_key": "590f89ddb494461d8e92cf29",
+  "city": "Hyderabad",
+  "diet": "veg",
+  "allergens": [
+    "soy"
+  ],
+  "text": "chinese food, I am allergic to soy",
+  "reply": "No safe open dishes matched every filter in your city. Try widening the budget, ETA, or dish keyword.",
+  "tool_calls": 1,
+  "latency_ms": 7,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

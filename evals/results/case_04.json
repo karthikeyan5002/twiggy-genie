@@ -1,0 +1,20 @@
+{
+  "id": 4,
+  "model": "local-planner",
+  "cache_key": "6019878217935cbd8b8a72eb",
+  "city": "Delhi",
+  "diet": "veg",
+  "allergens": [],
+  "text": "something nice",
+  "reply": "What are you in the mood for, and do you have a price limit for this order?",
+  "tool_calls": 0,
+  "latency_ms": 0,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

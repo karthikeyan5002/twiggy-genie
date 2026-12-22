@@ -1,0 +1,20 @@
+{
+  "id": 25,
+  "model": "local-planner",
+  "cache_key": "8597a0215576a44feeecb541",
+  "city": "Bengaluru",
+  "diet": "veg",
+  "allergens": [],
+  "text": "make it two",
+  "reply": "2x Rava Upma (Combo) from Sweet Corner 85, ₹818 total (no fees or tax), about 15 min at 30 km/h. Order it?",
+  "tool_calls": 3,
+  "latency_ms": 45,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

@@ -1,0 +1,20 @@
+{
+  "id": 18,
+  "model": "local-planner",
+  "cache_key": "d677b82dfef58accfeedaeb2",
+  "city": "Chennai",
+  "diet": "veg",
+  "allergens": [],
+  "text": "make it two",
+  "reply": "2x Veg Dum Biryani (Regular) from Desi House 12, ₹544 total (no fees or tax), about 16 min at 30 km/h. Order it?",
+  "tool_calls": 3,
+  "latency_ms": 42,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

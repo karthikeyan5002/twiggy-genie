@@ -1,0 +1,22 @@
+{
+  "id": 6,
+  "model": "local-planner",
+  "cache_key": "4a9b5bccba836b7bd8759d8d",
+  "city": "Bengaluru",
+  "diet": "nonveg",
+  "allergens": [
+    "peanut"
+  ],
+  "text": "order from Spice House 7, whatever they recommend",
+  "reply": "7x Rava Upma (Combo) from Sweet Corner 85, ₹2863 total (no fees or tax), about 15 min at 30 km/h. This exceeds ₹2,000, so confirm twice to place it. Order it?",
+  "tool_calls": 3,
+  "latency_ms": 44,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

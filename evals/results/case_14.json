@@ -1,0 +1,22 @@
+{
+  "id": 14,
+  "model": "local-planner",
+  "cache_key": "804bf4a3db807c91b9b62f07",
+  "city": "Mumbai",
+  "diet": "veg",
+  "allergens": [
+    "dairy"
+  ],
+  "text": "a vegetarian dinner without dairy under 350",
+  "reply": "1x Sprouts Chaat (Special) from Dragon Point 62, ₹270 total (no fees or tax), about 16 min at 30 km/h. Order it?",
+  "tool_calls": 3,
+  "latency_ms": 40,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

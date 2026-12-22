@@ -1,0 +1,20 @@
+{
+  "id": 15,
+  "model": "local-planner",
+  "cache_key": "5abca39308388bf1a211978a",
+  "city": "Delhi",
+  "diet": "nonveg",
+  "allergens": [],
+  "text": "chicken biryani for two",
+  "reply": "2x Dabeli (Combo) from Biryani Express 93, ₹230 total (no fees or tax), about 25 min at 30 km/h. Order it?\n[After yes] Order placed (ord_36d9dea92a614d) from Biryani Express 93. ₹230 total, about 25 min.",
+  "tool_calls": 4,
+  "latency_ms": 41,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "paid_list_cost_usd": 0.0,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 1,
+  "error": null
+}
