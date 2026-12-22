@@ -261,7 +261,12 @@ class GenieAgent:
                     "role": "assistant",
                     "content": resp.text,
                     "tool_calls": [
-                        {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
+                        {
+                            "id": tc.id,
+                            "name": tc.name,
+                            "arguments": tc.arguments,
+                            **({"raw_part": tc.raw_part} if tc.raw_part else {}),
+                        }
                         for tc in resp.tool_calls
                     ],
                 }

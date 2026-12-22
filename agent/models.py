@@ -16,6 +16,7 @@ class ToolCallRequest:
     id: str
     name: str
     arguments: dict[str, Any] = field(default_factory=dict)
+    raw_part: dict[str, Any] | None = None
 
 
 @dataclass
@@ -98,7 +99,7 @@ def _convert_schema_for_gemini(schema: dict[str, Any]) -> dict[str, Any]:
 class GeminiAdapter(ModelAdapter):
     """Calls Gemini generateContent REST API with function calling."""
 
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash") -> None:
+    def __init__(self, api_key: str, model: str = "gemini-3.5-flash-lite") -> None:
         self.api_key = api_key
         self.model = model
         self.name = f"gemini:{model}"
@@ -120,9 +121,12 @@ class GeminiAdapter(ModelAdapter):
                 if m.get("content"):
                     parts.append({"text": str(m["content"])})
                 for tc in m.get("tool_calls") or []:
-                    parts.append(
-                        {"functionCall": {"name": tc["name"], "args": tc.get("arguments") or {}}}
-                    )
+                    if tc.get("raw_part"):
+                        parts.append(tc["raw_part"])
+                    else:
+                        parts.append(
+                            {"functionCall": {"name": tc["name"], "args": tc.get("arguments") or {}}}
+                        )
                 if parts:
                     contents.append({"role": "model", "parts": parts})
             elif role == "tool":
@@ -161,7 +165,7 @@ class GeminiAdapter(ModelAdapter):
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(url, params={"key": self.api_key}, json=body)
+            resp = await client.post(url, headers={"x-goog-api-key": self.api_key}, json=body)
             resp.raise_for_status()
             data = resp.json()
 
@@ -170,7 +174,7 @@ class GeminiAdapter(ModelAdapter):
         text_parts: list[str] = []
         tool_calls: list[ToolCallRequest] = []
         for idx, p in enumerate(parts):
-            if "text" in p and p["text"]:
+            if "text" in p and p["text"] and not p.get("thought"):
                 text_parts.append(p["text"])
             if "functionCall" in p:
                 fc = p["functionCall"]
@@ -179,6 +183,7 @@ class GeminiAdapter(ModelAdapter):
                         id=f"gem_{idx}_{fc.get('name', 'tool')}",
                         name=fc.get("name", ""),
                         arguments=fc.get("args") or {},
+                        raw_part=p,
                     )
                 )
         usage = data.get("usageMetadata") or {}
