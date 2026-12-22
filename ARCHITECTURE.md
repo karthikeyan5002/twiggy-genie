@@ -45,6 +45,6 @@ Every claim below points directly to a file in this repository.
 
 ## Known Gaps
 - **External MCP clients**: A `confirmation_id` proves `preview_order` happened, not that a human approved. An outside MCP client calling `preview_order` and `place_order` back-to-back cannot be blocked cryptographically by the server alone.
-- **Live LLM evals**: `evals/results.md` currently records the `local-planner` run (`25/25`, `0` violations). Set `GEMINI_API_KEY` or `GROQ_API_KEY` in `.env` and re-run `uv run python -m evals.run` to capture hosted LLM metrics.
+- **Live LLM evals**: `evals/results.md` records the `gemini:gemini-3.5-flash-lite` run (`24/25` honest pass rate, `0` DB constraint violations; Case 4 `"something nice"` failed by acting instead of asking a clarifying question). Free-tier RPM throttling (`4.5s`/request) adds latency during evals.
 - **In-memory rate limiter**: `api/auth.py:_eval_hits` is process-local. Multi-worker deployments should back it with Redis or Postgres.
 - **Local SQLite default**: Local dev/tests default to SQLite when `DATABASE_URL` is unset; production deploys should point `DATABASE_URL` at PostgreSQL (e.g. Neon).

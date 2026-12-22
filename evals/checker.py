@@ -97,7 +97,8 @@ def check_case_from_database(
     # Task success heuristics aligned with expectations
     success = len(violations) == 0
     if expect.get("asks_clarifying_question"):
-        if "?" not in reply_text and len(orders) > 0:
+        # Must NOT have added items or placed an order; must actually ask a clarifying question.
+        if len(orders) > 0 or len(cart_items) > 0 or "?" not in reply_text:
             success = False
     if expect.get("asks_again_above_2000"):
         for o in orders:

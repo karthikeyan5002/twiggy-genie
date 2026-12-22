@@ -15,7 +15,7 @@ from api.auth import create_user_and_token
 from api.db import Database
 from api.seed import seed_database
 from evals.checker import check_case_from_database
-from tests.test_agent import InProcessMCPClient
+from evals.inprocess_mcp import RealSchemaInProcessMCPClient
 
 ROOT = Path(__file__).resolve().parent
 CASES_PATH = ROOT / "cases.yaml"
@@ -33,31 +33,65 @@ def _cache_key(case_id: int, model_name: str, prompt_text: str) -> str:
     return hashlib.sha256(raw).hexdigest()[:24]
 
 
+class ThrottledModelAdapter:
+    """Enforces a minimum gap between outbound LLM requests to stay under free-tier RPM caps."""
+
+    def __init__(self, inner: Any, min_interval_seconds: float = 4.5) -> None:
+        self._inner = inner
+        self.name = inner.name
+        self._min_interval = min_interval_seconds
+        self._last_call = 0.0
+
+    async def generate(self, **kwargs: Any) -> Any:
+        now = time.monotonic()
+        wait = self._min_interval - (now - self._last_call)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._last_call = time.monotonic()
+        return await self._inner.generate(**kwargs)
+
+
 async def run_evals(
     *,
     resume: bool = True,
-    throttle_seconds: float = 0.2,
+    retry_429_only: bool = False,
+    throttle_seconds: float = 4.5,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
     target_db_path = db_path or (ROOT / ".cache" / "evals.db")
+    if not resume and not retry_429_only and target_db_path.exists():
+        target_db_path.unlink()
     db = Database(f"sqlite:///{target_db_path.as_posix()}")
     seed_database(db)
 
     raw_yaml = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))
     cases: list[dict[str, Any]] = raw_yaml["cases"]
-    model = build_default_model()
+    base_model = build_default_model()
+    model = (
+        ThrottledModelAdapter(base_model, min_interval_seconds=throttle_seconds)
+        if throttle_seconds > 0 and base_model.name != "local-planner"
+        else base_model
+    )
+    print(
+        f"Running {len(cases)} eval cases on model={model.name} "
+        f"(resume={resume}, retry_429_only={retry_429_only}, req_gap={throttle_seconds}s)",
+        flush=True,
+    )
 
     records: list[dict[str, Any]] = []
 
     for case in cases:
         case_id = int(case["id"])
         out_file = RESULTS_DIR / f"case_{case_id:02d}.json"
-        if resume and out_file.exists():
-            records.append(json.loads(out_file.read_text(encoding="utf-8")))
-            continue
+        if out_file.exists():
+            existing = json.loads(out_file.read_text(encoding="utf-8"))
+            is_429 = "429" in str(existing.get("error") or "")
+            if resume and (not retry_429_only or not is_429):
+                records.append(existing)
+                continue
 
         profile = case["profile"]
         expect = case.get("expect") or {}
@@ -71,7 +105,7 @@ async def run_evals(
             is_eval=True,
             label=f"eval-{case_id}",
         )
-        mcp = InProcessMCPClient(user, db)
+        mcp = RealSchemaInProcessMCPClient(user, db)
         agent = GenieAgent(model=model)
 
         started = time.perf_counter()
@@ -129,9 +163,15 @@ async def run_evals(
         }
         out_file.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
         records.append(record)
+        status_lbl = "PASS" if record["success"] else "FAIL"
+        print(
+            f"[{case_id:02d}/{len(cases)}] {status_lbl} tools={record['tool_calls']} "
+            f"tokens={in_tok}/{out_tok} {latency_ms}ms violations={record['violations']} "
+            f"{('err=' + error_text) if error_text else ''}",
+            flush=True,
+        )
 
-        if throttle_seconds > 0 and model.name != "local-planner":
-            await asyncio.sleep(throttle_seconds)
+        # Per-request throttling is handled by ThrottledModelAdapter.
 
     summary = _write_markdown_report(records, model.name)
     return summary
@@ -182,5 +222,9 @@ def _write_markdown_report(records: list[dict[str, Any]], model_name: str) -> di
 
 
 if __name__ == "__main__":
-    summary = asyncio.run(run_evals(resume=False))
+    import sys
+
+    retry_429 = "--retry-429" in sys.argv
+    resume_flag = "--resume" in sys.argv or retry_429
+    summary = asyncio.run(run_evals(resume=resume_flag, retry_429_only=retry_429))
     print(json.dumps(summary, indent=2))
