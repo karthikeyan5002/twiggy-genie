@@ -25,6 +25,7 @@ from api.domain.orders import (
     track_order as domain_track_order,
 )
 from api.domain.places import find_nearby_places as domain_nearby_places
+from api.domain.recommendations import recommend_dishes as domain_recommend
 
 _current_user: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "twiggy_mcp_current_user", default=None
@@ -265,6 +266,32 @@ def tool_cancel_order(order_id: str) -> str:
         return _err(exc)
 
 
+def tool_recommend(
+    query: str | None = None,
+    city: str | None = None,
+    cuisine: str | None = None,
+    max_price: int | None = None,
+    max_eta: int | None = None,
+    limit: int = 6,
+) -> str:
+    try:
+        user = get_current_mcp_user()
+        capped = max(1, min(int(limit or 6), 8))
+        return _ok(
+            domain_recommend(
+                user,
+                query=query,
+                city=city,
+                cuisine=cuisine,
+                max_price=max_price,
+                max_eta=max_eta,
+                limit=capped,
+            )
+        )
+    except DomainError as exc:
+        return _err(exc)
+
+
 def tool_search_nearby_places(
     city: str | None = None,
     cuisine: str | None = None,
@@ -404,6 +431,16 @@ def create_mcp_server() -> MCPServer:
             "Only permitted while status is PLACED or CONFIRMED; refused once PREPARING or later."
         ),
     )(tool_cancel_order)
+
+    server.tool(
+        name="recommend",
+        description=(
+            "Recommend safe, orderable dishes ranked by distance, opening hours, diet, allergens, "
+            "budget, user order history, and time of day. Labels a dish 'popular' ONLY when real "
+            "order history meets the threshold; otherwise labels it 'suggestion'. Returns a plain "
+            "one-line reason per item and never includes restaurant descriptions."
+        ),
+    )(tool_recommend)
 
     server.tool(
         name="search_nearby_places",

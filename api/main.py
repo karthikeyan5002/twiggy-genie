@@ -40,6 +40,7 @@ from api.domain.orders import (
     track_order,
 )
 from api.domain.places import find_nearby_places, geocode_area
+from api.domain.recommendations import recommend_dishes
 from api.mcp_server import DynamicMCPMount
 from api.seed import seed_database
 
@@ -332,6 +333,27 @@ def api_search(
         limit=limit,
     )
     return {"count": len(rows), "results": rows}
+
+
+@app.get("/api/recommendations")
+def api_recommendations(
+    q: str | None = Query(default=None),
+    city: str | None = Query(default=None),
+    cuisine: str | None = Query(default=None),
+    max_price: int | None = Query(default=None, ge=0),
+    max_eta: int | None = Query(default=None, ge=0),
+    limit: int = Query(default=8, ge=1, le=20),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    return recommend_dishes(
+        user,
+        query=q,
+        city=city,
+        cuisine=cuisine,
+        max_price=max_price,
+        max_eta=max_eta,
+        limit=limit,
+    )
 
 
 @app.get("/api/restaurants/{restaurant_id}/menu")
