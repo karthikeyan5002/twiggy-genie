@@ -39,6 +39,7 @@ from api.domain.orders import (
     preview_order,
     track_order,
 )
+from api.domain.places import find_nearby_places, geocode_area
 from api.mcp_server import DynamicMCPMount
 from api.seed import seed_database
 
@@ -264,6 +265,40 @@ def api_restaurants(
 ) -> dict[str, Any]:
     rows = list_restaurants(user, city=city, cuisine=cuisine, open_only=open_only, limit=limit)
     return {"count": len(rows), "restaurants": rows}
+
+
+@app.get("/api/places/geocode")
+def api_geocode_place(
+    q: str = Query(..., min_length=2, max_length=140),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    _ = user
+    return geocode_area(q)
+
+
+@app.get("/api/places/nearby")
+def api_nearby_places(
+    lat: float | None = Query(default=None, ge=-90.0, le=90.0),
+    lng: float | None = Query(default=None, ge=-180.0, le=180.0),
+    city: str | None = Query(default=None),
+    cuisine: str | None = Query(default=None),
+    radius_m: int = Query(default=3000, ge=500, le=8000),
+    include_osm: bool = Query(default=True),
+    include_demo: bool = Query(default=True),
+    limit: int = Query(default=24, ge=1, le=60),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    return find_nearby_places(
+        user,
+        lat=lat,
+        lng=lng,
+        city=city,
+        cuisine=cuisine,
+        radius_m=radius_m,
+        include_osm=include_osm,
+        include_demo=include_demo,
+        limit=limit,
+    )
 
 
 @app.get("/api/search")
