@@ -12,9 +12,11 @@ from pydantic import BaseModel, Field
 
 from api.auth import (
     authenticate_password,
+    check_auth_rate_limit,
     check_eval_rate_limit,
     create_user_and_token,
     resolve_bearer_token,
+    revoke_bearer_token,
     update_user_profile,
 )
 from api.config import get_settings
@@ -113,6 +115,8 @@ class ProfileUpdateRequest(BaseModel):
     display_name: str | None = Field(default=None, max_length=80)
     city: str | None = None
     address: str | None = Field(default=None, max_length=240)
+    lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    lng: float | None = Field(default=None, ge=-180.0, le=180.0)
     diet: str | None = None
     allergens: list[str] | None = None
     budget: int | None = Field(default=None, ge=0)
@@ -188,7 +192,9 @@ def eval_token(body: EvalTokenRequest, request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/auth/signup")
-def signup(body: SignupRequest) -> dict[str, Any]:
+def signup(body: SignupRequest, request: Request) -> dict[str, Any]:
+    client_ip = request.client.host if request.client else "unknown"
+    check_auth_rate_limit(client_ip, "signup")
     user, token = create_user_and_token(
         email=body.email,
         password=body.password,
@@ -205,9 +211,20 @@ def signup(body: SignupRequest) -> dict[str, Any]:
 
 
 @app.post("/api/auth/login")
-def login(body: LoginRequest) -> dict[str, Any]:
+def login(body: LoginRequest, request: Request) -> dict[str, Any]:
+    client_ip = request.client.host if request.client else "unknown"
+    check_auth_rate_limit(client_ip, "login")
     user, token = authenticate_password(body.email, body.password)
     return {"token": token, "user": user}
+
+
+@app.post("/api/auth/logout")
+def logout(
+    authorization: str | None = Header(default=None),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    revoked = revoke_bearer_token(authorization, user_id=user["id"])
+    return {"ok": True, "revoked": revoked}
 
 
 @app.get("/api/profile")
@@ -225,6 +242,8 @@ def patch_profile(
         display_name=body.display_name,
         city=body.city,
         address=body.address,
+        lat=body.lat,
+        lng=body.lng,
         diet=body.diet,
         allergens=body.allergens,
         budget=body.budget,

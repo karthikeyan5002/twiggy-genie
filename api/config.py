@@ -19,7 +19,12 @@ class Settings(BaseSettings):
     token_pepper: str = "twiggy-genie-dev-pepper-change-in-production"
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     sim_speed: float = 1.0
+    # Rate limit for POST /api/eval/token (requests per IP per minute)
     eval_token_rate_limit: int = 60
+    auth_rate_limit: int = 15
+    session_token_ttl_hours: int = 168
+    eval_token_ttl_hours: int = 24
+    demo_user_password: str = ""
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"

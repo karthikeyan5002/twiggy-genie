@@ -92,6 +92,78 @@ def seed_database(db: Database | None = None, data_dir: Path | None = None) -> t
     return int(rest_count), int(dish_count)
 
 
+def seed_demo_accounts(
+    db: Database | None = None,
+    *,
+    password: str | None = None,
+) -> tuple[list[dict[str, str]], bool]:
+    """Idempotently seed optional demo accounts with NO hardcoded password.
+
+    Reads DEMO_USER_PASSWORD from environment when password is omitted, or
+    generates a fresh random password returned only to the CLI caller.
+    """
+    import secrets
+    from api.auth import hash_password, utc_now
+    from api.config import get_settings
+    from api.domain.eta import resolve_user_location
+
+    target_db = db or get_db()
+    target_db.init_schema()
+    chosen_pw = (password or get_settings().demo_user_password or "").strip()
+    generated = False
+    if not chosen_pw:
+        chosen_pw = secrets.token_urlsafe(12)
+        generated = True
+    pw_hash = hash_password(chosen_pw)
+    now_iso = utc_now().isoformat()
+
+    profiles = [
+        ("demo_veg_blr", "veg.demo@twiggy.local", "Demo Veg User", "Bengaluru", "veg", ["peanut"], 400),
+        ("demo_jain_bom", "jain.demo@twiggy.local", "Demo Jain User", "Mumbai", "jain", ["gluten"], 500),
+    ]
+    created: list[dict[str, str]] = []
+    with target_db.transaction(immediate=True) as tx:
+        for uid, email, name, city, diet, allergens, budget in profiles:
+            existing = tx.fetchone("SELECT id FROM users WHERE email = ?", (email,))
+            if existing:
+                created.append({"id": existing["id"], "email": email, "status": "exists"})
+                continue
+            lat, lng = resolve_user_location(city)
+            tx.execute(
+                """
+                INSERT INTO users
+                    (id, email, password_hash, display_name, city, address, lat, lng, diet, allergens_json, budget, is_eval, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (
+                    uid,
+                    email,
+                    pw_hash,
+                    name,
+                    city,
+                    f"{city} city centre (default)",
+                    lat,
+                    lng,
+                    diet,
+                    json.dumps(allergens),
+                    budget,
+                    now_iso,
+                ),
+            )
+            created.append({"id": uid, "email": email, "status": "created"})
+    return created, generated
+
+
 if __name__ == "__main__":
+    import sys
+
     rc, dc = seed_database()
     print(f"Seeded {rc} restaurants and {dc} dishes.")
+    if "--with-demo" in sys.argv:
+        import os
+
+        accounts, was_generated = seed_demo_accounts(password=os.environ.get("DEMO_USER_PASSWORD"))
+        for acc in accounts:
+            print(f"Demo account {acc['email']}: {acc['status']}")
+        if was_generated:
+            print("Note: DEMO_USER_PASSWORD was unset, so a random password was generated and hashed (not printed or stored).")
