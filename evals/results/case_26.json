@@ -1,0 +1,22 @@
+{
+  "id": 26,
+  "model": "gemini:gemini-3.5-flash-lite",
+  "cache_key": "96aa0363f83d8f35f44d10e5",
+  "city": "Bengaluru",
+  "diet": "veg",
+  "allergens": [
+    "peanut"
+  ],
+  "text": "how do you calculate delivery time?",
+  "reply": "ETA is calculated using a 30 km/h travel speed from your location or city centre.",
+  "tool_calls": 0,
+  "latency_ms": 5334,
+  "input_tokens": 1641,
+  "output_tokens": 20,
+  "paid_list_cost_usd": 0.000542,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

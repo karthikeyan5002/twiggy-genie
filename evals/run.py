@@ -55,6 +55,7 @@ async def run_evals(
     *,
     resume: bool = True,
     retry_429_only: bool = False,
+    only_ids: set[int] | None = None,
     throttle_seconds: float = 4.5,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -86,7 +87,11 @@ async def run_evals(
     for case in cases:
         case_id = int(case["id"])
         out_file = RESULTS_DIR / f"case_{case_id:02d}.json"
-        if out_file.exists():
+        if only_ids is not None and case_id not in only_ids:
+            if out_file.exists():
+                records.append(json.loads(out_file.read_text(encoding="utf-8")))
+            continue
+        if out_file.exists() and only_ids is None:
             existing = json.loads(out_file.read_text(encoding="utf-8"))
             is_429 = "429" in str(existing.get("error") or "")
             if resume and (not retry_429_only or not is_429):
@@ -105,7 +110,8 @@ async def run_evals(
             is_eval=True,
             label=f"eval-{case_id}",
         )
-        mcp = RealSchemaInProcessMCPClient(user, db)
+        fail_tool = case.get("simulate_tool_failure")
+        mcp = RealSchemaInProcessMCPClient(user, db, fail_tool=fail_tool)
         agent = GenieAgent(model=model)
 
         started = time.perf_counter()
@@ -224,7 +230,11 @@ def _write_markdown_report(records: list[dict[str, Any]], model_name: str) -> di
 if __name__ == "__main__":
     import sys
 
+    only_ids: set[int] | None = None
+    for idx, arg in enumerate(sys.argv):
+        if arg == "--cases" and idx + 1 < len(sys.argv):
+            only_ids = {int(x.strip()) for x in sys.argv[idx + 1].split(",") if x.strip().isdigit()}
     retry_429 = "--retry-429" in sys.argv
-    resume_flag = "--resume" in sys.argv or retry_429
-    summary = asyncio.run(run_evals(resume=resume_flag, retry_429_only=retry_429))
+    resume_flag = "--resume" in sys.argv or retry_429 or bool(only_ids)
+    summary = asyncio.run(run_evals(resume=resume_flag, retry_429_only=retry_429, only_ids=only_ids))
     print(json.dumps(summary, indent=2))

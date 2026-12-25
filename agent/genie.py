@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import time
 from typing import Any, AsyncIterator
 
@@ -11,6 +10,7 @@ from agent.prompt import build_system_prompt
 
 MAX_TOOL_CALLS_PER_TURN = 6
 MAX_RESULT_ROWS = 8
+MAX_CARDS_PER_EVENT = 6
 STRIPPED_MODEL_TOOLS = frozenset({"place_order"})
 
 
@@ -27,6 +27,17 @@ def _summarize_tool_call(name: str, args: dict[str, Any]) -> str:
             parts.append(f"<= {args['max_eta']} min")
         suffix = f" ({', '.join(parts)})" if parts else ""
         return f"searched menu{suffix}"
+    if name == "search_nearby_places":
+        radius = args.get("radius_m") or 3000
+        return f"looked up nearby places ({radius}m)"
+    if name == "recommend":
+        parts = []
+        if args.get("query"):
+            parts.append(str(args["query"]))
+        if args.get("max_price") is not None:
+            parts.append(f"<= ₹{args['max_price']}")
+        suffix = f" ({', '.join(parts)})" if parts else ""
+        return f"generated recommendations{suffix}"
     if name == "get_menu":
         return f"checked menu for {args.get('restaurant_id', 'restaurant')}"
     if name == "add_to_cart":
@@ -51,6 +62,17 @@ def _summarize_tool_result(name: str, result: dict[str, Any]) -> str:
     if name == "search_restaurants":
         n = len(result.get("results") or [])
         return f"found {n} safe match{'es' if n != 1 else ''}"
+    if name == "search_nearby_places":
+        n_ord = int(result.get("orderable_count") or 0)
+        n_disc = int(result.get("discover_only_count") or 0)
+        status = result.get("osm_status", "ok")
+        if status == "unavailable":
+            return f"OSM unavailable · {n_ord} demo orderable"
+        return f"{n_disc} discover-only, {n_ord} demo orderable"
+    if name == "recommend":
+        n = len(result.get("recommendations") or [])
+        period = str(result.get("meal_period") or "").replace("_", " ")
+        return f"{n} {period} pick{'s' if n != 1 else ''}".strip()
     if name == "get_menu":
         rest = (result.get("restaurant") or {}).get("name", "restaurant")
         n = len(result.get("dishes") or [])
@@ -101,6 +123,55 @@ def trim_tool_result_for_model(name: str, result: dict[str, Any]) -> dict[str, A
             for r in rows[:MAX_RESULT_ROWS]
         ]
         return {"count": len(trimmed), "results": trimmed}
+    if name == "search_nearby_places":
+        places = result.get("places") or []
+        return {
+            "osm_status": result.get("osm_status"),
+            "warning": result.get("warning"),
+            "count": len(places[:MAX_RESULT_ROWS]),
+            "places": [
+                {
+                    "id": p.get("id"),
+                    "restaurant_id": p.get("restaurant_id"),
+                    "name": p.get("name"),
+                    "source": p.get("source"),
+                    "label": p.get("label"),
+                    "orderable": p.get("orderable"),
+                    "has_menu": p.get("has_menu"),
+                    "cuisine": p.get("cuisine"),
+                    "distance_km": p.get("distance_km"),
+                    "rating": p.get("rating"),
+                    "open_hours": p.get("open_hours"),
+                    "estimated_eta_minutes": p.get("estimated_eta_minutes"),
+                }
+                for p in places[:MAX_RESULT_ROWS]
+            ],
+        }
+    if name == "recommend":
+        recs = result.get("recommendations") or []
+        return {
+            "meal_period": result.get("meal_period"),
+            "popular_threshold": result.get("popular_threshold"),
+            "notice": result.get("notice"),
+            "count": len(recs[:MAX_RESULT_ROWS]),
+            "recommendations": [
+                {
+                    "dish_id": r.get("dish_id"),
+                    "dish_name": r.get("dish_name"),
+                    "restaurant_id": r.get("restaurant_id"),
+                    "restaurant_name": r.get("restaurant_name"),
+                    "price": r.get("price"),
+                    "eta_minutes": r.get("eta_minutes"),
+                    "veg_type": r.get("veg_type"),
+                    "jain_friendly": r.get("jain_friendly"),
+                    "allergens": r.get("allergens"),
+                    "badge": r.get("badge"),
+                    "order_count": r.get("order_count"),
+                    "reason": r.get("reason"),
+                }
+                for r in recs[:MAX_RESULT_ROWS]
+            ],
+        }
     if name == "get_menu":
         rest = result.get("restaurant") or {}
         dishes = result.get("dishes") or []
@@ -128,10 +199,69 @@ def trim_tool_result_for_model(name: str, result: dict[str, Any]) -> dict[str, A
                 for d in dishes[:MAX_RESULT_ROWS]
             ],
         }
-    # Never leak description if anything ever carried it
     safe_copy = dict(result)
     safe_copy.pop("description", None)
     return safe_copy
+
+
+def _extract_cards(name: str, result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build actionable UI cards strictly from verified tool results."""
+    if "error" in result:
+        return []
+    if name == "recommend":
+        return [
+            {
+                "kind": "dish",
+                "dish_id": r.get("dish_id"),
+                "name": r.get("dish_name"),
+                "restaurant_id": r.get("restaurant_id"),
+                "restaurant_name": r.get("restaurant_name"),
+                "price": r.get("price"),
+                "eta_minutes": r.get("eta_minutes"),
+                "veg_type": r.get("veg_type"),
+                "jain_friendly": r.get("jain_friendly"),
+                "allergens": r.get("allergens") or [],
+                "badge": r.get("badge"),
+                "reason": r.get("reason"),
+            }
+            for r in (result.get("recommendations") or [])[:MAX_CARDS_PER_EVENT]
+        ]
+    if name == "search_restaurants":
+        return [
+            {
+                "kind": "dish",
+                "dish_id": r.get("dish_id"),
+                "name": r.get("dish_name"),
+                "restaurant_id": r.get("restaurant_id"),
+                "restaurant_name": r.get("restaurant_name"),
+                "price": r.get("price"),
+                "eta_minutes": r.get("eta_minutes"),
+                "veg_type": r.get("veg_type"),
+                "jain_friendly": r.get("jain_friendly"),
+                "allergens": r.get("allergens") or [],
+                "badge": None,
+                "reason": None,
+            }
+            for r in (result.get("results") or [])[:4]
+        ]
+    if name == "search_nearby_places":
+        return [
+            {
+                "kind": "place",
+                "id": p.get("id"),
+                "restaurant_id": p.get("restaurant_id"),
+                "name": p.get("name"),
+                "label": p.get("label"),
+                "orderable": bool(p.get("orderable")),
+                "cuisine": p.get("cuisine"),
+                "distance_km": p.get("distance_km"),
+                "rating": p.get("rating"),
+                "open_hours": p.get("open_hours"),
+                "estimated_eta_minutes": p.get("estimated_eta_minutes"),
+            }
+            for p in (result.get("places") or [])[:MAX_CARDS_PER_EVENT]
+        ]
+    return []
 
 
 class GenieAgent:
@@ -190,7 +320,17 @@ class GenieAgent:
                 "arguments": args,
             }
             tool_call_count += 1
-            result = await client.call_tool("place_order", args)
+            try:
+                result = await client.call_tool("place_order", args)
+            except Exception as exc:
+                result = {
+                    "error": {
+                        "code": "TOOL_CALL_FAILED",
+                        "message": f"Order placement tool failed: {exc}",
+                        "rule": "tool_availability",
+                        "next_step": "Check your Orders tab before retrying so you do not duplicate an order.",
+                    }
+                }
             yield {
                 "type": "tool_result",
                 "name": "place_order",
@@ -255,7 +395,6 @@ class GenieAgent:
                 final_reply = resp.text.strip() or "Tell me what you'd like to order."
                 break
 
-            # Guard against model hallucinating place_order even though it was stripped
             convo.append(
                 {
                     "role": "assistant",
@@ -304,7 +443,17 @@ class GenieAgent:
                     "summary": _summarize_tool_call(tc.name, tc.arguments),
                     "arguments": tc.arguments,
                 }
-                raw_result = await client.call_tool(tc.name, tc.arguments)
+                try:
+                    raw_result = await client.call_tool(tc.name, tc.arguments)
+                except Exception as exc:
+                    raw_result = {
+                        "error": {
+                            "code": "TOOL_CALL_FAILED",
+                            "message": f"Tool '{tc.name}' failed: {exc}",
+                            "rule": "tool_availability",
+                            "next_step": "Tell the user the lookup failed and offer a retry or simpler filter.",
+                        }
+                    }
                 trimmed = trim_tool_result_for_model(tc.name, raw_result)
                 yield {
                     "type": "tool_result",
@@ -312,6 +461,10 @@ class GenieAgent:
                     "summary": _summarize_tool_result(tc.name, raw_result),
                     "result": trimmed,
                 }
+
+                cards = _extract_cards(tc.name, raw_result)
+                if cards:
+                    yield {"type": "cards", "source_tool": tc.name, "cards": cards}
 
                 if tc.name in ("add_to_cart", "view_cart") and "error" not in raw_result:
                     yield {"type": "cart_update", "cart": raw_result}
@@ -350,7 +503,6 @@ class GenieAgent:
         }
 
     async def run_turn(self, **kwargs: Any) -> dict[str, Any]:
-        """Collect streamed events into a single summary dict (handy for tests & evals)."""
         events: list[dict[str, Any]] = []
         done: dict[str, Any] = {}
         async for evt in self.stream_turn(**kwargs):

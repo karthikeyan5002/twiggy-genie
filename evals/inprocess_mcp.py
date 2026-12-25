@@ -14,9 +14,16 @@ class RealSchemaInProcessMCPClient:
     parameter schemas, and error handling, without needing a listening TCP port.
     """
 
-    def __init__(self, user: dict[str, Any], db: Database) -> None:
+    def __init__(
+        self,
+        user: dict[str, Any],
+        db: Database,
+        *,
+        fail_tool: str | None = None,
+    ) -> None:
         self.user = user
         self.db = db
+        self.fail_tool = fail_tool
         self._server = create_mcp_server()
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
@@ -37,6 +44,15 @@ class RealSchemaInProcessMCPClient:
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         self.calls.append((name, arguments or {}))
+        if self.fail_tool and name == self.fail_tool:
+            return {
+                "error": {
+                    "code": "SERVICE_UNAVAILABLE",
+                    "message": f"{name} is temporarily unavailable (simulated failure).",
+                    "rule": "tool_availability",
+                    "next_step": "Tell the user the lookup failed and suggest retrying or trying a different option.",
+                }
+            }
         reset_default_db(self.db)
         ctx_tok = _current_user.set(self.user)
         try:

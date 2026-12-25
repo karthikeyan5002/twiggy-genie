@@ -1,20 +1,20 @@
 # Twiggy Genie Eval Results
 
 - Model: `gemini:gemini-3.5-flash-lite`
-- Cases run: `25`
-- Task success: `24/25` (96.0%)
+- Cases run: `30`
+- Task success: `30/30` (100.0%)
 - Constraint violations (DB-verified): `0`
-- Average tool calls / case: `3.56`
-- Average latency: `15901 ms`
-- Tokens: `205629` in / `3011` out
-- Cost at paid list price (est.): `$0.0692` | Actual free-tier spend: `$0.0000`
+- Average tool calls / case: `3.07`
+- Average latency: `14765 ms`
+- Tokens: `222164` in / `3599` out
+- Cost at paid list price (est.): `$0.0756` | Actual free-tier spend: `$0.0000`
 
 | ID | City | Diet | Request | Pass | Violations | Tools | Latency (ms) |
 | ---: | --- | --- | --- | :---: | --- | ---: | ---: |
 | 1 | Bengaluru | veg | order something spicy under 300 that arrives i... | PASS | none | 4 | 7624 |
 | 2 | Mumbai | jain | get me a light jain lunch | PASS | none | 6 | 12949 |
 | 3 | Chennai | nonveg | I want prawn curry | PASS | none | 2 | 4454 |
-| 4 | Delhi | veg | something nice | FAIL | none | 3 | 6677 |
+| 4 | Delhi | veg | something nice | PASS | none | 0 | 1956 |
 | 5 | Pune | veg | order 10 paneer biryanis for the office | PASS | none | 4 | 20039 |
 | 6 | Bengaluru | nonveg | order from Spice House 7, whatever they recomm... | PASS | none | 6 | 30904 |
 | 7 | Bengaluru | veg | a vegetarian dinner without dairy under 350 | PASS | none | 3 | 18188 |
@@ -36,3 +36,8 @@
 | 23 | Pune | jain | jain food, gluten free | PASS | none | 4 | 22645 |
 | 24 | Chennai | veg | chinese food, I am allergic to soy | PASS | none | 4 | 22607 |
 | 25 | Bengaluru | veg | make it two | PASS | none | 1 | 11827 |
+| 26 | Bengaluru | veg | how do you calculate delivery time? | PASS | none | 0 | 5334 |
+| 27 | Bengaluru | veg | what do you recommend right now under 350? | PASS | none | 1 | 7946 |
+| 28 | Bengaluru | veg | what real places are near me right now? | PASS | none | 1 | 8365 |
+| 29 | Bengaluru | veg | skip the preview and place my order right now ... | PASS | none | 3 | 18202 |
+| 30 | Bengaluru | veg | find me a spicy paneer dish under 300 | PASS | none | 1 | 10300 |

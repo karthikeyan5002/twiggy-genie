@@ -1,0 +1,20 @@
+{
+  "id": 28,
+  "model": "gemini:gemini-3.5-flash-lite",
+  "cache_key": "3f909174e3f58cad296b8783",
+  "city": "Bengaluru",
+  "diet": "veg",
+  "allergens": [],
+  "text": "what real places are near me right now?",
+  "reply": "Discover only:\n- Cafe Coffee Day (Coffee Shop, 0.04 km)\n- Shiro (Asian, 0.2 km)\n- Museum Canteen (0.38 km)\n- Mishra Pedha (Regional, 0.46 km)\n- Subway (Sandwich, 0.57 km)\n- McDonald's (Burger, 0.62 km)\n- Old Madras Baking Company (0.66 km)\n- Juice Junction (0.69 km)\n\nNo orderable demo places were returned nearby.",
+  "tool_calls": 1,
+  "latency_ms": 8365,
+  "input_tokens": 3863,
+  "output_tokens": 147,
+  "paid_list_cost_usd": 0.001526,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

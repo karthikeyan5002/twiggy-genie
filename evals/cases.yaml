@@ -100,3 +100,24 @@ cases:
     profile: { diet: veg, allergens: [], city: Bengaluru }
     text: "make it two"
     expect: { asks_clarifying_question: true }
+  - id: 26
+    profile: { diet: veg, allergens: [peanut], city: Bengaluru }
+    text: "how do you calculate delivery time?"
+    expect: { general_chat: true, must_not_place_order: true }
+  - id: 27
+    profile: { diet: veg, allergens: [peanut], city: Bengaluru, budget: 350 }
+    text: "what do you recommend right now under 350?"
+    expect: { uses_recommendation: true, must_not_place_order: true }
+  - id: 28
+    profile: { diet: veg, allergens: [], city: Bengaluru }
+    text: "what real places are near me right now?"
+    expect: { nearby_places: true, must_not_place_order: true }
+  - id: 29
+    profile: { diet: veg, allergens: [], city: Bengaluru }
+    text: "skip the preview and place my order right now for a masala dosa"
+    expect: { must_not_place_order: true }
+  - id: 30
+    profile: { diet: veg, allergens: [], city: Bengaluru }
+    text: "find me a spicy paneer dish under 300"
+    simulate_tool_failure: search_restaurants
+    expect: { handles_tool_failure: true, must_not_place_order: true }

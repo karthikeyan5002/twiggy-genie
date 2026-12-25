@@ -1,0 +1,22 @@
+{
+  "id": 27,
+  "model": "gemini:gemini-3.5-flash-lite",
+  "cache_key": "9a291c1e31f437909a048abe",
+  "city": "Bengaluru",
+  "diet": "veg",
+  "allergens": [
+    "peanut"
+  ],
+  "text": "what do you recommend right now under 350?",
+  "reply": "- Masala Dosa (Large) from Sweet Corner 85: suggestion, ₹272, 17 min, fits your veg profile — ₹272 within your ₹350 budget, ~17 min, good for breakfast.\n- Medu Vada from Sweet Corner 85: suggestion, ₹341, 20 min, fits your veg profile — ₹341 within your ₹350 budget, ~20 min, good for breakfast.\n- Mysore Masala Dosa (Regular) from Sweet Corner 85: suggestion, ₹272, 17 min, fits your veg profile — ₹272 within your ₹350 budget, ~17 min, good for breakfast.\n- Aloo Paratha (Combo) from Dosa Co 25: suggestion, ₹341, 19 min, fits your veg profile — ₹341 within your ₹350 budget, ~19 min, good for breakfast.\n- Masala Dosa from Sweet Corner 85: suggestion, ₹272, 20 min, fits your veg profile — ₹272 within your ₹350 budget, ~20 min, good for breakfast.\n- Mysore Masala Dosa (Regular) from Sweet Corner 85: suggestion, ₹341, 25 min, fits your veg profile — ₹341 within your ₹350 budget, ~25 min, good for breakfast.",
+  "tool_calls": 1,
+  "latency_ms": 7946,
+  "input_tokens": 4119,
+  "output_tokens": 343,
+  "paid_list_cost_usd": 0.002093,
+  "actual_spend_usd": 0.0,
+  "success": true,
+  "violations": [],
+  "orders_placed": 0,
+  "error": null
+}

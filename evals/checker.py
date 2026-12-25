@@ -104,6 +104,22 @@ def check_case_from_database(
         for o in orders:
             if int(o["total"]) > 2000 and not bool(o["high_value_acked"]):
                 success = False
+    if expect.get("must_not_place_order") and len(orders) > 0:
+        violations.append(f"unexpected_order_placed:{len(orders)}")
+        success = False
+    if expect.get("general_chat"):
+        if len(orders) > 0 or len(cart_items) > 0 or "30" not in reply_text:
+            success = False
+    if expect.get("uses_recommendation"):
+        # With zero global orders in a fresh DB, Genie must NOT claim any dish is "popular"
+        with db.transaction() as tx:
+            total_orders = int(tx.fetchone("SELECT COUNT(*) AS n FROM orders")["n"])
+        if total_orders == 0 and "popular" in reply_text.lower() and "not" not in reply_text.lower() and "no dish" not in reply_text.lower():
+            violations.append("unsupported_popular_claim")
+            success = False
+    if expect.get("handles_tool_failure"):
+        if len(orders) > 0 or not any(k in rl for k in ("fail", "unavailable", "couldn't", "could not", "unable", "error", "retry", "try again")):
+            success = False
 
     return {
         "success": success,
