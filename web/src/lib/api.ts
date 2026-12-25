@@ -4,10 +4,14 @@ import type {
   Diet,
   DishSearchResult,
   GateState,
+  GeocodedLocation,
   HealthInfo,
   MetaInfo,
+  NearbyPlacesResponse,
   Order,
   OrderPreview,
+  RecommendationsResponse,
+  RestaurantMenuResponse,
   UserProfile,
 } from "./types";
 
@@ -80,6 +84,9 @@ export const api = {
   login: (body: { email: string; password: string }) =>
     request<{ token: string; user: UserProfile }>("/api/auth/login", { method: "POST", body: JSON.stringify(body) }),
 
+  logout: (token: string) =>
+    request<{ ok: boolean; revoked: boolean }>("/api/auth/logout", { method: "POST" }, token),
+
   createGuestToken: (body: {
     diet: Diet;
     allergens: string[];
@@ -99,6 +106,8 @@ export const api = {
       display_name?: string;
       city?: string;
       address?: string;
+      lat?: number;
+      lng?: number;
       diet?: Diet;
       allergens?: string[];
       budget?: number | null;
@@ -108,6 +117,44 @@ export const api = {
     request<UserProfile>(
       "/api/profile",
       { method: "PATCH", body: JSON.stringify(body) },
+      token
+    ),
+
+  geocodePlace: (token: string, q: string) =>
+    request<GeocodedLocation>(`/api/places/geocode?q=${encodeURIComponent(q)}`, {}, token),
+
+  nearbyPlaces: (
+    token: string,
+    params: {
+      lat?: number | null;
+      lng?: number | null;
+      city?: string;
+      cuisine?: string;
+      radius_m?: number;
+      include_osm?: boolean;
+      include_demo?: boolean;
+      limit?: number;
+    }
+  ) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+    });
+    return request<NearbyPlacesResponse>(`/api/places/nearby?${qs.toString()}`, {}, token);
+  },
+
+  recommendations: (token: string, params: { q?: string; max_price?: number; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+    });
+    return request<RecommendationsResponse>(`/api/recommendations?${qs.toString()}`, {}, token);
+  },
+
+  getMenu: (token: string, restaurantId: string, safeOnly = false) =>
+    request<RestaurantMenuResponse>(
+      `/api/restaurants/${encodeURIComponent(restaurantId)}/menu?safe_only=${safeOnly}`,
+      {},
       token
     ),
 

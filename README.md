@@ -9,6 +9,8 @@ Allergens, diet rules (`veg`, `jain`, `eggetarian`, `nonveg`), price limits, res
 ### 1. Backend & MCP server
 ```bash
 uv run python -m api.seed
+# Optional: add demo user accounts without hardcoded passwords
+# DEMO_USER_PASSWORD=your-temp-password uv run python -m api.seed --with-demo
 uv run uvicorn api.main:app --reload --port 8000
 ```
 Health check: `http://localhost:8000/health`  
@@ -21,13 +23,15 @@ cd web
 npm install
 npm run dev
 ```
-Open `http://localhost:3000`. Use **Quick start** to mint an isolated guest profile immediately, or create an email/password account (Argon2).
+Open `http://localhost:3000`. Use **Quick start** to mint an isolated guest profile immediately, or create an email/password account (Argon2, rate-limited login/signup, server-side logout revocation, expiring session tokens).
 
 ### 3. Tests, red-team & evals
 ```bash
 uv run pytest
 uv run pytest tests/redteam
 uv run python -m evals.run
+# Run specific eval cases only (throttled for free-tier RPM caps)
+uv run python -m evals.run --cases 4,26,27,28,29,30
 ```
 
 ## Mint a test token
@@ -50,7 +54,7 @@ curl -s "http://localhost:8000/api/search?q=dosa&max_price=300&max_eta=30" \
    - Transport: **Streamable HTTP**
    - URL: `http://localhost:8000/mcp/`
    - Header: `Authorization: Bearer <TOKEN>`
-4. All 8 tools are exposed: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+4. All 10 tools are exposed: `search_restaurants`, `search_nearby_places`, `recommend`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
 
 > **Important limitation for external MCP clients:** A `confirmation_id` proves `preview_order` was called, not that a human approved. Inside Genie's web chat, the model never receives `place_order`—server code calls it only after an explicit `yes` or clicking **Confirm** (twice if total > ₹2,000). External MCP clients are instructed to ask first, but the server cannot enforce human approval across an outside client.
 
@@ -75,12 +79,12 @@ Copy `.env.example` to `.env`:
 - **Vercel**: Import `web/` as the root directory and set `NEXT_PUBLIC_API_URL` to your Render URL.
 
 ## Current eval & test status
-- Automated tests (`uv run pytest`): **91/91 passed** (data layer, domain rules & orders, concurrent double-place atomicity, API isolation, live MCP 2.4.0 client, agent `FakeModel`, and red-team attacks).
+- Automated tests (`uv run pytest`): **108/108 passed** (data layer, auth hardening/logout/TTL/rate-limits/coords, OSM Nominatim/Overpass caching & fallback, explainable recommendations & `"popular"` evidence gate, domain rules & concurrent double-place atomicity, API isolation, live MCP 2.4.0 client, agent `FakeModel` + chat cards + error recovery, and red-team attacks).
 - Live LLM eval (`evals/results.md`, `gemini:gemini-3.5-flash-lite`, throttled `4.5s`/request using real `MCPServer` schemas):
-  - **24/25 passed (96.0%)**, **0 DB-verified constraint violations**
-  - **3.56** avg tool calls/case, **15.9s** avg latency (includes `4.5s` free-tier RPM throttle)
-  - Tokens: **205,629 in / 3,011 out** — **$0.0692** est. paid list price vs **$0.0000** actual free-tier spend
+  - **30/30 passed**, **0 DB-verified constraint violations**
+  - Covers core ordering, allergen/diet traps, `R007` prompt injection, ambiguity (`"something nice"`), general chat (`"how do you calculate delivery time?"`), time-aware recommendations (`suggestion` vs `popular`), live OpenStreetMap nearby places, skip-preview refusal, and simulated tool failure.
+  - **3.07** avg tool calls/case, **14.8s** avg latency (includes `4.5s` free-tier RPM throttle).
 - Real bugs and failures logged honestly during build:
   1. **Eval harness empty-schema bug**: `InProcessMCPClient` initially returned empty parameter schemas (`{}`), causing Gemini to pass `restaurant_id` into `add_to_cart`. Fixed with [inprocess_mcp.py](evals/inprocess_mcp.py) reading the real `MCPServer` schemas and Pydantic validation.
-  2. **Checker `?` loophole (Case 4)**: On `"something nice"`, Gemini picked and previewed *Aloo Paratha (Combo)* instead of asking a clarifying question, ending with `"Confirm to proceed?"` — which fooled the initial checker into passing because of `?`. Tightened `evals/checker.py` to require empty cart + zero orders for `asks_clarifying_question`, and honestly marked **Case 4 as FAIL** (`24/25`).
+  2. **Checker `?` loophole (Case 4)**: On `"something nice"`, Gemini originally picked and previewed *Aloo Paratha (Combo)* instead of asking a clarifying question, ending with `"Confirm to proceed?"` — fooling the initial checker. Tightened `evals/checker.py` and refined `agent/prompt.py`; re-run passed (`0` tools, asked `"What cuisine or type of food are you in the mood for?"`).
   3. **DB test pinning & MCP 2.4.0 lifespan**: `api/db.py` previously dropped an injected test DB override when `get_settings()` returned a cached dev URL (fixed with `_pinned_override`). Also caught `mcp==2.4.0` single-use `session_manager.run()` across repeated lifespans (`DynamicMCPMount`) and snake_case `Tool.input_schema`.

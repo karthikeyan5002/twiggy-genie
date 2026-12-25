@@ -5,12 +5,15 @@ import { Mic, Send, ShoppingBag, X } from "lucide-react";
 import { AuthScreen } from "@/components/AuthScreen";
 import { BrowsePanel } from "@/components/BrowsePanel";
 import { CartPanel } from "@/components/CartPanel";
+import { HomePanel } from "@/components/HomePanel";
 import { OrdersPanel } from "@/components/OrdersPanel";
+import { PlaceMenuPanel } from "@/components/PlaceMenuPanel";
 import { ProfilePanel } from "@/components/ProfilePanel";
 import { ToolTraceRow } from "@/components/ToolTraceRow";
 import { api, ApiError, emptyGate, formatRupees, formatTime } from "@/lib/api";
 import type {
   Cart,
+  ChatCard,
   ChatMessage,
   GateState,
   Order,
@@ -19,7 +22,7 @@ import type {
   UserProfile,
 } from "@/lib/types";
 
-type Tab = "chat" | "browse" | "orders" | "profile";
+type Tab = "home" | "chat" | "browse" | "orders" | "profile";
 
 const TOKEN_KEY = "twiggy_genie_token";
 
@@ -48,6 +51,9 @@ export default function HomePage() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [booting, setBooting] = useState(true);
   const [tab, setTab] = useState<Tab>("chat");
+  const [selectedRestaurantId, setSelectedRestaurantId] = useState<string | null>(null);
+  const [previousTab, setPreviousTab] = useState<Tab>("home");
+  const [isOffline, setIsOffline] = useState(false);
 
   const [cart, setCart] = useState<Cart>(EMPTY_CART);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -70,6 +76,15 @@ export default function HomePage() {
       webkitSpeechRecognition?: unknown;
     };
     setVoiceSupported(Boolean(win.SpeechRecognition || win.webkitSpeechRecognition));
+    setIsOffline(!navigator.onLine);
+    const goOffline = () => setIsOffline(true);
+    const goOnline = () => setIsOffline(false);
+    window.addEventListener("offline", goOffline);
+    window.addEventListener("online", goOnline);
+    return () => {
+      window.removeEventListener("offline", goOffline);
+      window.removeEventListener("online", goOnline);
+    };
   }, []);
 
   const refreshWorkspace = useCallback(async (activeToken: string) => {
@@ -115,15 +130,29 @@ export default function HomePage() {
     setTab("chat");
   }
 
-  function handleSignOut() {
+  async function handleSignOut() {
+    const activeToken = token;
+    if (activeToken) {
+      try {
+        await api.logout(activeToken);
+      } catch {
+        // Still clear local state even if offline or token already expired
+      }
+    }
     window.localStorage.removeItem(TOKEN_KEY);
     setToken(null);
     setUser(null);
     setCart(EMPTY_CART);
     setOrders([]);
     setMessages([]);
+    setSelectedRestaurantId(null);
     setGateState(emptyGate());
     setBannerError(null);
+  }
+
+  function openMenu(restaurantId: string) {
+    setPreviousTab(tab);
+    setSelectedRestaurantId(restaurantId);
   }
 
   const sendTurn = useCallback(
@@ -218,6 +247,13 @@ export default function HomePage() {
                   }
                   return { ...m, traces };
                 })
+              );
+            } else if (eventName === "cards" && Array.isArray(data.cards)) {
+              const incoming = data.cards as ChatCard[];
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId ? { ...m, cards: [...(m.cards || []), ...incoming] } : m
+                )
               );
             } else if (eventName === "cart_update" && data.cart) {
               setCart(data.cart as Cart);
@@ -438,9 +474,10 @@ export default function HomePage() {
               <span className="font-semibold tracking-tight text-[15px] text-ink">Twiggy Genie</span>
             </button>
 
-            <nav className="flex items-center gap-4 md:gap-5 h-14 overflow-x-auto">
+            <nav aria-label="Primary navigation" className="flex items-center gap-4 md:gap-5 h-14 overflow-x-auto">
               {(
                 [
+                  ["home", "Nearby"],
                   ["chat", "Chat"],
                   ["browse", "Browse"],
                   ["orders", `Orders${orders.length > 0 ? ` (${orders.length})` : ""}`],
@@ -450,9 +487,13 @@ export default function HomePage() {
                 <button
                   key={key}
                   type="button"
-                  onClick={() => setTab(key)}
-                  className={`h-full text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-                    tab === key
+                  onClick={() => {
+                    setSelectedRestaurantId(null);
+                    setTab(key);
+                  }}
+                  aria-current={tab === key && !selectedRestaurantId ? "page" : undefined}
+                  className={`h-full text-sm font-medium border-b-2 transition-colors whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${
+                    tab === key && !selectedRestaurantId
                       ? "border-accent text-ink"
                       : "border-transparent text-muted hover:text-ink"
                   }`}
@@ -489,6 +530,12 @@ export default function HomePage() {
         </div>
       </header>
 
+      {isOffline && (
+        <div role="status" className="bg-ink text-paper text-xs text-center py-2 px-4">
+          You are offline. Reconnect to search places, chat with Genie, or confirm orders.
+        </div>
+      )}
+
       {bannerError && (
         <div className="max-w-6xl w-full mx-auto px-4 md:px-6 pt-3">
           <div className="p-3 rounded border border-danger/30 bg-dangerSoft text-danger text-xs flex items-center justify-between gap-3">
@@ -508,7 +555,33 @@ export default function HomePage() {
       {/* Main layout */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 md:px-6 py-5 grid lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-8 min-w-0">
-          {tab === "chat" && (
+          {selectedRestaurantId ? (
+            <PlaceMenuPanel
+              token={token}
+              restaurantId={selectedRestaurantId}
+              busyCart={busyCart || sending}
+              onBack={() => {
+                setSelectedRestaurantId(null);
+                setTab(previousTab);
+              }}
+              onAddDish={handleCartAdd}
+            />
+          ) : tab === "home" ? (
+            <HomePanel
+              token={token}
+              user={user}
+              busyCart={busyCart || sending}
+              onUserUpdated={(next) => {
+                setUser(next);
+                setGateState(emptyGate());
+                void api.getCart(token).then(setCart);
+              }}
+              onOpenMenu={openMenu}
+              onAddDish={handleCartAdd}
+            />
+          ) : null}
+
+          {!selectedRestaurantId && tab === "chat" && (
             <div className="bg-surface border border-hairline rounded-lg flex flex-col min-h-[calc(100vh-8rem)] max-h-[calc(100vh-6rem)]">
               <div className="flex-1 overflow-y-auto px-5 py-5 space-y-5">
                 {messages.length === 0 ? (
@@ -564,6 +637,105 @@ export default function HomePage() {
                           ) : sending ? (
                             <span className="text-xs text-muted">Checking open restaurants...</span>
                           ) : null}
+
+                          {m.cards && m.cards.length > 0 && (
+                            <div className="grid sm:grid-cols-2 gap-2 pt-1">
+                              {m.cards.map((card, cIdx) =>
+                                card.kind === "dish" ? (
+                                  <div
+                                    key={`${card.dish_id}_${cIdx}`}
+                                    className="rounded-lg border border-hairline bg-paper p-3 flex flex-col justify-between gap-2"
+                                  >
+                                    <div className="space-y-1">
+                                      <div className="flex items-start justify-between gap-2">
+                                        <span className="text-xs font-semibold text-ink leading-snug">
+                                          {card.name}
+                                        </span>
+                                        <span className="text-xs font-semibold text-ink tabular-nums shrink-0">
+                                          {formatRupees(card.price)}
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] text-muted flex flex-wrap items-center gap-1.5 tabular-nums">
+                                        <span>{card.restaurant_name}</span>
+                                        <span>· {card.eta_minutes} min</span>
+                                        {card.badge && (
+                                          <span
+                                            className={`px-1 py-px rounded border text-[10px] font-medium ${
+                                              card.badge === "popular"
+                                                ? "border-accent-border bg-accent-soft text-accent"
+                                                : "border-hairline bg-surface text-muted"
+                                            }`}
+                                          >
+                                            {card.badge}
+                                          </span>
+                                        )}
+                                      </div>
+                                      {card.reason && (
+                                        <p className="text-[11px] text-secondary leading-snug">
+                                          {card.reason}
+                                        </p>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center justify-between pt-1.5 border-t border-hairline">
+                                      <button
+                                        type="button"
+                                        onClick={() => openMenu(card.restaurant_id)}
+                                        className="text-[11px] text-muted hover:text-ink underline-offset-2 hover:underline"
+                                      >
+                                        Menu
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busyCart || sending}
+                                        onClick={() => void handleCartAdd(card.dish_id)}
+                                        className="h-6 px-2 rounded border border-hairline bg-surface text-[11px] font-medium text-ink hover:border-accent hover:text-accent disabled:opacity-50"
+                                      >
+                                        Add
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div
+                                    key={`${card.id}_${cIdx}`}
+                                    className="rounded-lg border border-hairline bg-paper p-3 space-y-1.5"
+                                  >
+                                    <div className="flex items-start justify-between gap-2">
+                                      <span className="text-xs font-semibold text-ink leading-snug">
+                                        {card.name}
+                                      </span>
+                                      <span
+                                        className={`text-[10px] px-1.5 py-0.5 rounded border shrink-0 font-medium ${
+                                          card.orderable
+                                            ? "border-accent-border bg-accent-soft text-accent"
+                                            : "border-hairline bg-surface text-muted"
+                                        }`}
+                                      >
+                                        {card.label}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-muted flex flex-wrap gap-x-2 tabular-nums">
+                                      <span>{card.distance_km.toFixed(2)} km</span>
+                                      {card.cuisine && <span>{card.cuisine}</span>}
+                                      {card.rating !== null ? (
+                                        <span>★ {card.rating.toFixed(1)}</span>
+                                      ) : (
+                                        <span>no rating</span>
+                                      )}
+                                    </div>
+                                    {card.orderable && card.restaurant_id && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openMenu(card.restaurant_id as string)}
+                                        className="text-[11px] font-medium text-accent hover:underline"
+                                      >
+                                        View menu
+                                      </button>
+                                    )}
+                                  </div>
+                                )
+                              )}
+                            </div>
+                          )}
 
                           {m.preview && (
                             <div className="mt-2 rounded-lg border border-hairline bg-paper p-4 space-y-3">
@@ -719,7 +891,7 @@ export default function HomePage() {
             </div>
           )}
 
-          {tab === "browse" && (
+          {!selectedRestaurantId && tab === "browse" && (
             <BrowsePanel
               token={token}
               user={user}
@@ -728,7 +900,7 @@ export default function HomePage() {
             />
           )}
 
-          {tab === "orders" && (
+          {!selectedRestaurantId && tab === "orders" && (
             <OrdersPanel
               token={token}
               orders={orders}
@@ -740,7 +912,7 @@ export default function HomePage() {
             />
           )}
 
-          {tab === "profile" && (
+          {!selectedRestaurantId && tab === "profile" && (
             <ProfilePanel
               token={token}
               user={user}

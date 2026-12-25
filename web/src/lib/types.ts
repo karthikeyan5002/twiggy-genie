@@ -147,6 +147,7 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   traces?: ToolTraceEntry[];
+  cards?: ChatCard[];
   preview?: OrderPreview;
   orderPlaced?: Order;
   model?: string;
@@ -169,3 +170,143 @@ export interface HealthInfo {
   eta_speed_kmh: number;
   driver: string;
 }
+
+export interface GeocodedLocation {
+  query: string;
+  display_name: string;
+  city: string;
+  lat: number;
+  lng: number;
+  source: string;
+  cached?: boolean;
+}
+
+export interface NearbyPlace {
+  id: string;
+  restaurant_id: string | null;
+  name: string;
+  source: "openstreetmap" | "demo_catalog" | string;
+  orderable: boolean;
+  label: string;
+  has_menu: boolean;
+  amenity: string;
+  cuisine: string | null;
+  address: string | null;
+  lat: number;
+  lng: number;
+  distance_km: number;
+  rating: number | null;
+  is_open: boolean | null;
+  open_hours: string | null;
+  estimated_eta_minutes: number | null;
+  price_band: number | null;
+}
+
+export interface NearbyPlacesResponse {
+  center: { lat: number; lng: number; city?: string | null };
+  radius_m: number;
+  osm_status: string;
+  osm_cached: boolean;
+  warning: string | null;
+  count: number;
+  orderable_count: number;
+  discover_only_count: number;
+  places: NearbyPlace[];
+}
+
+export interface MenuDish {
+  dish_id: string;
+  name: string;
+  price: number;
+  eta_minutes: number;
+  prep_minutes: number;
+  distance_km: number;
+  spice_level: number;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  allergens: string[];
+  rating: number;
+  safe_for_user: boolean;
+  unsafe_reasons: string[];
+}
+
+export interface RestaurantMenuResponse {
+  restaurant: {
+    restaurant_id: string;
+    name: string;
+    city: string;
+    cuisine: string;
+    rating: number;
+    open_hours: string;
+    is_open: boolean;
+    price_band: number;
+  };
+  dishes: MenuDish[];
+}
+
+export interface RecommendationItem {
+  dish_id: string;
+  dish_name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  city: string;
+  cuisine: string;
+  price: number;
+  eta_minutes: number;
+  distance_km: number;
+  spice_level: number;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  allergens: string[];
+  rating: number;
+  open_hours: string;
+  hours_match_now: boolean | null;
+  orderable: boolean;
+  source: string;
+  badge: "popular" | "suggestion";
+  order_count: number;
+  ordered_by_user_count: number;
+  reason: string;
+  score: number;
+}
+
+export interface RecommendationsResponse {
+  meal_period: string;
+  local_hour_ist: number;
+  city: string;
+  popular_threshold: number;
+  count: number;
+  notice: string | null;
+  recommendations: RecommendationItem[];
+}
+
+export interface ChatDishCard {
+  kind: "dish";
+  dish_id: string;
+  name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  price: number;
+  eta_minutes: number;
+  veg_type: string;
+  jain_friendly?: boolean;
+  allergens?: string[];
+  badge?: "popular" | "suggestion" | null;
+  reason?: string | null;
+}
+
+export interface ChatPlaceCard {
+  kind: "place";
+  id: string;
+  restaurant_id: string | null;
+  name: string;
+  label: string;
+  orderable: boolean;
+  cuisine: string | null;
+  distance_km: number;
+  rating: number | null;
+  open_hours: string | null;
+  estimated_eta_minutes: number | null;
+}
+
+export type ChatCard = ChatDishCard | ChatPlaceCard;
