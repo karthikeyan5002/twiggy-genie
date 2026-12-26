@@ -93,6 +93,7 @@ export interface OrderPreview {
   warnings: string[];
   expires_at: string;
   next_step: string;
+  gate_state?: GateState & { signature: string; user_id: string };
 }
 
 export interface OrderTimelineStep {
