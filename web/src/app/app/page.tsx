@@ -373,16 +373,18 @@ export default function HomePage() {
     setBannerError(null);
     try {
       const preview = await api.previewOrder(token);
-      setGateState({
-        status: "previewed",
-        confirmation_id: preview.confirmation_id,
-        cart_hash: preview.cart_hash,
-        total: preview.total,
-        requires_high_value_ack: preview.requires_high_value_ack,
-        yes_count: 0,
-        restaurant_name: preview.restaurant_name,
-        eta_minutes: preview.eta_minutes,
-      });
+      setGateState(
+        preview.gate_state ?? {
+          status: "previewed",
+          confirmation_id: preview.confirmation_id,
+          cart_hash: preview.cart_hash,
+          total: preview.total,
+          requires_high_value_ack: preview.requires_high_value_ack,
+          yes_count: 0,
+          restaurant_name: preview.restaurant_name,
+          eta_minutes: preview.eta_minutes,
+        }
+      );
       setMessages((prev) => [
         ...prev,
         {
