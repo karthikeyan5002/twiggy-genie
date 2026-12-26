@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import re
+import hashlib
+import hmac
+import json
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
+
+from api.config import get_settings
 
 GateStatus = Literal["idle", "previewed", "placed"]
 
@@ -60,15 +65,30 @@ class ConfirmGateState:
     yes_count: int = 0
     restaurant_name: str | None = None
     eta_minutes: int = 0
+    signature: str | None = None
+    user_id: str | None = None
+
+    def _payload(self) -> bytes:
+        values = {
+            "status": self.status, "confirmation_id": self.confirmation_id,
+            "cart_hash": self.cart_hash, "total": self.total,
+            "requires_high_value_ack": self.requires_high_value_ack,
+            "yes_count": self.yes_count, "restaurant_name": self.restaurant_name,
+            "eta_minutes": self.eta_minutes, "user_id": self.user_id,
+        }
+        return json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
+
+    def _sign(self) -> str:
+        return hmac.new(get_settings().token_pepper.encode(), self._payload(), hashlib.sha256).hexdigest()
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any] | None) -> "ConfirmGateState":
+    def from_dict(cls, raw: dict[str, Any] | None, user_id: str) -> "ConfirmGateState":
         if not raw:
             return cls()
         status = raw.get("status", "idle")
         if status not in ("idle", "previewed", "placed"):
             status = "idle"
-        return cls(
+        state = cls(
             status=status,
             confirmation_id=raw.get("confirmation_id"),
             cart_hash=raw.get("cart_hash"),
@@ -77,9 +97,15 @@ class ConfirmGateState:
             yes_count=int(raw.get("yes_count") or 0),
             restaurant_name=raw.get("restaurant_name"),
             eta_minutes=int(raw.get("eta_minutes") or 0),
+            signature=raw.get("signature"),
+            user_id=user_id,
         )
+        if raw.get("user_id") != user_id or not state.signature or not hmac.compare_digest(state.signature, state._sign()):
+            return cls(user_id=user_id)
+        return state
 
     def to_dict(self) -> dict[str, Any]:
+        self.signature = self._sign()
         return asdict(self)
 
     def on_preview(self, preview: dict[str, Any]) -> None:

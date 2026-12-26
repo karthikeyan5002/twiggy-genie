@@ -190,7 +190,7 @@ export function HomePanel({
           <button
             type="submit"
             disabled={locating}
-            className="h-9 px-4 rounded bg-ink text-white text-xs font-medium hover:bg-ink/90 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            className="h-9 px-4 rounded bg-ink text-paper text-xs font-medium hover:bg-ink/90 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           >
             Set area
           </button>

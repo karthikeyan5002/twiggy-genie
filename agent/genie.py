@@ -281,7 +281,7 @@ class GenieAgent:
     ) -> AsyncIterator[dict[str, Any]]:
         started = time.perf_counter()
         client = mcp_client or GenieMCPClient(bearer_token=bearer_token)
-        gate = ConfirmGateState.from_dict(gate_state)
+        gate = ConfirmGateState.from_dict(gate_state, user["id"])
         total_in = 0
         total_out = 0
         tool_call_count = 0
@@ -470,6 +470,7 @@ class GenieAgent:
                     yield {"type": "cart_update", "cart": raw_result}
 
                 if tc.name == "preview_order" and "error" not in raw_result:
+                    gate.user_id = user["id"]
                     gate.on_preview(raw_result)
                     yield {"type": "preview", "preview": raw_result}
                     yield {"type": "gate", "gate_state": gate.to_dict()}

@@ -327,9 +327,65 @@ class LocalPlannerAdapter(ModelAdapter):
         turn_tools = [m for m in messages[last_user_idx + 1 :] if m.get("role") == "tool"]
         text_lower = last_user.lower()
 
-        # Vague requests -> ask one crisp clarifying question
+        # The local model should still behave like a conversational assistant when
+        # no paid model key is configured. Keep general questions away from the
+        # commerce tools; only dish/order intents enter the planner below.
+        if not turn_tools:
+            greetings = {"hi", "hello", "hey", "good morning", "good afternoon", "good evening"}
+            if text_lower.rstrip(".!?") in greetings:
+                return ModelTurnResponse(
+                    text="Hi, I’m Genie. I can chat, answer questions about Twiggy Genie, or help find a meal. What’s on your mind?",
+                    model_name=self.name,
+                )
+            if any(
+                phrase in text_lower
+                for phrase in ("how should i cook", "how do i cook", "how to cook", "recipe for", "how to prepare")
+            ):
+                if "rice" in text_lower:
+                    cooking_reply = "For plain rice, rinse it until the water runs mostly clear, then simmer it covered with water until tender. Let it rest covered for a few minutes before fluffing."
+                elif "chicken" in text_lower and "curry" in text_lower:
+                    cooking_reply = "For chicken curry, soften onion with ginger and garlic, stir in your spices, then brown the chicken. Add tomato or coconut milk and simmer until the chicken is fully cooked. Adjust the seasoning to taste."
+                else:
+                    cooking_reply = "Which dish are you cooking, and what ingredients do you have? I can suggest a simple way to prepare it."
+                return ModelTurnResponse(
+                    text=cooking_reply,
+                    model_name=self.name,
+                )
+            if "eta" in text_lower or "arrival time" in text_lower or "delivery time" in text_lower:
+                return ModelTurnResponse(
+                    text="Delivery ETA is shown in minutes: the dish’s preparation time plus estimated travel minutes. Travel is estimated at 30 km/h from your saved location, or your city centre if you haven’t added a location.",
+                    model_name=self.name,
+                )
+            if "allergen" in text_lower or "allergy" in text_lower:
+                return ModelTurnResponse(
+                    text="Twiggy checks dairy, gluten, soy, peanut, tree nut, egg, and shellfish flags. Other ingredients can’t be verified from this menu, so I won’t treat them as safe. You can manage your avoid list in Profile.",
+                    model_name=self.name,
+                )
+            if any(phrase in text_lower for phrase in ("what can you do", "how does twiggy", "what is twiggy", "who are you")):
+                return ModelTurnResponse(
+                    text="I’m Genie, Twiggy’s food companion. I can talk with you, explain how the app works, help explore nearby places, and find meals that fit your saved preferences.",
+                    model_name=self.name,
+                )
+
+        # Vague food requests -> ask one crisp clarifying question
         vague_phrases = {"something nice", "dinner", "lunch", "food", "hungry", "help", "hi", "hello", "hey"}
         if not turn_tools:
+            food_terms = (
+                "biryani", "dosa", "paneer", "dessert", "chinese", "curry", "rice", "spicy",
+                "jain", "pizza", "burger", "momos", "noodles", "chicken", "prawn", "restaurant",
+                "menu", "dish", "meal", "food", "order", "cart", "recommend", "suggest",
+                "find", "search", "add", "nearby", "cuisine", "vegan", "veg", "nonveg", "dinner",
+                "lunch", "hungry", "something nice",
+            )
+            food_intent = any(
+                re.search(rf"\b{re.escape(term)}\b", text_lower) is not None
+                for term in food_terms
+            )
+            if not food_intent:
+                return ModelTurnResponse(
+                    text="I can talk through that with you. I don’t have live web access for outside facts, but I can answer questions about Twiggy Genie, food, and meal planning. What would you like to explore?",
+                    model_name=self.name,
+                )
             if text_lower in vague_phrases or len(text_lower.split()) <= 2 and not any(
                 k in text_lower for k in ("biryani", "dosa", "paneer", "dessert", "chinese", "curry", "rice", "spicy", "jain", "pizza", "burger")
             ):

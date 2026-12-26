@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { Mic, Send, ShoppingBag, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -10,6 +11,8 @@ import { HomePanel } from "@/components/HomePanel";
 import { OrdersPanel } from "@/components/OrdersPanel";
 import { PlaceMenuPanel } from "@/components/PlaceMenuPanel";
 import { ProfilePanel } from "@/components/ProfilePanel";
+import { ParallaxBackdrop } from "@/components/ParallaxBackdrop";
+import { ThemeSelector } from "@/components/ThemeSelector";
 import { ToolTraceRow } from "@/components/ToolTraceRow";
 import { api, ApiError, emptyGate, formatRupees, formatTime } from "@/lib/api";
 import type {
@@ -465,7 +468,8 @@ export default function HomePage() {
   const activePreviewId = gateState.status === "previewed" ? gateState.confirmation_id : null;
 
   return (
-    <div className="min-h-screen bg-paper flex flex-col">
+    <div className="app-shell min-h-screen bg-paper flex flex-col">
+      <ParallaxBackdrop />
       {/* Top navigation */}
       <header className="sticky top-0 z-30 bg-surface border-b border-hairline">
         <div className="max-w-6xl mx-auto px-4 md:px-6 h-14 flex items-center justify-between gap-4">
@@ -475,7 +479,13 @@ export default function HomePage() {
               onClick={() => setTab("chat")}
               className="flex items-center gap-2 shrink-0"
             >
-              <span className="w-2.5 h-2.5 rounded-full bg-accent inline-block" aria-hidden="true" />
+              <Image
+                src="/twiggy-genie-mark.svg"
+                alt=""
+                width={32}
+                height={32}
+                className="h-7 w-7 rounded-full bg-[#F7F4EE] p-0.5"
+              />
               <span className="font-semibold tracking-tight text-[15px] text-ink">Twiggy Genie</span>
             </button>
 
@@ -510,6 +520,7 @@ export default function HomePage() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            <ThemeSelector />
             <span className="hidden md:inline-block text-xs text-muted">
               {user.city} · {user.diet}
               {user.allergens.length > 0 ? ` · no ${user.allergens.join(", ")}` : ""}
@@ -786,7 +797,7 @@ export default function HomePage() {
                                     type="button"
                                     disabled={sending}
                                     onClick={() => void sendTurn("", "confirm")}
-                                    className="h-9 px-4 rounded bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs font-medium transition-colors"
+                                    className="h-9 px-4 rounded bg-accent hover:bg-accent-hover disabled:opacity-50 text-paper text-xs font-medium transition-colors"
                                   >
                                     {gateState.requires_high_value_ack && gateState.yes_count >= 1
                                       ? "Confirm again (over ₹2,000)"
@@ -887,7 +898,7 @@ export default function HomePage() {
                   type="submit"
                   disabled={sending || !input.trim()}
                   aria-label="Send message"
-                  className="h-10 px-4 rounded bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-1.5 transition-colors"
+                  className="h-10 px-4 rounded bg-accent hover:bg-accent-hover disabled:opacity-50 text-paper text-sm font-medium inline-flex items-center gap-1.5 transition-colors"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Send</span>
@@ -921,6 +932,8 @@ export default function HomePage() {
             <ProfilePanel
               token={token}
               user={user}
+              orders={orders}
+              messages={messages}
               onSaved={(next) => {
                 setUser(next);
                 setGateState(emptyGate());

@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from agent.genie import GenieAgent
-from agent.models import FakeModel, ModelTurnResponse, ToolCallRequest
+from agent.models import FakeModel, LocalPlannerAdapter, ModelTurnResponse, ToolCallRequest
 from api.auth import create_user_and_token
 from api.db import Database
 from api.domain.commerce import (
@@ -15,6 +15,60 @@ from api.domain.commerce import (
 )
 from api.domain.errors import DomainError
 from api.domain.orders import cancel_order, list_orders, place_order, preview_order, track_order
+
+
+async def test_local_planner_answers_general_eta_question_without_ordering_tools(temp_db: Database) -> None:
+    user, tok = create_user_and_token(db=temp_db, city="Bengaluru", diet="veg")
+    mcp = InProcessMCPClient(user, temp_db)
+    out = await GenieAgent(model=LocalPlannerAdapter()).run_turn(
+        user=user,
+        bearer_token=tok,
+        message="How is delivery ETA calculated?",
+        mcp_client=mcp,
+    )
+    assert mcp.calls == []
+    assert "30" in out["reply"]
+    assert "min" in out["reply"].lower()
+
+
+async def test_local_planner_answers_cooking_question_without_ordering_tools(temp_db: Database) -> None:
+    user, tok = create_user_and_token(db=temp_db, city="Bengaluru", diet="veg")
+    mcp = InProcessMCPClient(user, temp_db)
+    out = await GenieAgent(model=LocalPlannerAdapter()).run_turn(
+        user=user,
+        bearer_token=tok,
+        message="How should I cook chicken curry?",
+        mcp_client=mcp,
+    )
+    assert mcp.calls == []
+    assert "curry" in out["reply"].lower()
+    assert "order it" not in out["reply"].lower()
+
+
+async def test_local_planner_does_not_answer_rice_cooking_with_chicken_recipe(temp_db: Database) -> None:
+    user, tok = create_user_and_token(db=temp_db, city="Bengaluru", diet="veg")
+    mcp = InProcessMCPClient(user, temp_db)
+    out = await GenieAgent(model=LocalPlannerAdapter()).run_turn(
+        user=user,
+        bearer_token=tok,
+        message="How do I cook rice?",
+        mcp_client=mcp,
+    )
+    assert mcp.calls == []
+    assert "rice" in out["reply"].lower()
+    assert "chicken" not in out["reply"].lower()
+
+
+async def test_local_planner_keeps_food_request_on_search_and_order_path(temp_db: Database) -> None:
+    user, tok = create_user_and_token(db=temp_db, city="Bengaluru", diet="veg")
+    mcp = InProcessMCPClient(user, temp_db)
+    await GenieAgent(model=LocalPlannerAdapter()).run_turn(
+        user=user,
+        bearer_token=tok,
+        message="Find dosa under 300",
+        mcp_client=mcp,
+    )
+    assert [name for name, _ in mcp.calls][:3] == ["search_restaurants", "add_to_cart", "preview_order"]
 
 
 class InProcessMCPClient:

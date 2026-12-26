@@ -88,7 +88,7 @@ export function BrowsePanel({ token, user, busyCart, onAddDish }: BrowsePanelPro
         <button
           type="submit"
           disabled={loading}
-          className="h-9 px-4 rounded bg-ink text-white text-xs font-medium hover:bg-ink/90 disabled:opacity-50"
+          className="h-9 px-4 rounded bg-ink text-paper text-xs font-medium hover:bg-ink/90 disabled:opacity-50"
         >
           {loading ? "Searching..." : "Filter"}
         </button>

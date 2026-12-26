@@ -164,7 +164,7 @@ export function CartPanel({
           type="button"
           disabled={isEmpty || busy}
           onClick={onPreview}
-          className="w-full h-9 rounded border border-ink bg-ink text-white hover:bg-ink/90 disabled:bg-subtle disabled:border-hairline disabled:text-muted text-xs font-medium transition-colors"
+          className="w-full h-9 rounded border border-ink bg-ink text-paper hover:bg-ink/90 disabled:bg-subtle disabled:border-hairline disabled:text-muted text-xs font-medium transition-colors"
         >
           {hasActivePreview ? "Refresh order preview" : "Preview order"}
         </button>

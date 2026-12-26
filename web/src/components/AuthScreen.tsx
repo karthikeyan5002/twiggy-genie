@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { createClient } from "@/lib/supabase/client";
@@ -92,36 +93,80 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   }
 
   return (
-    <div className="min-h-screen bg-paper flex flex-col">
-      <header className="border-b border-hairline bg-surface">
-        <div className="max-w-5xl mx-auto px-5 h-14 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-accent inline-block" aria-hidden="true" />
-            <span className="font-semibold tracking-tight text-[15px] text-ink">Twiggy Genie</span>
-          </div>
-          <span className="text-xs text-muted tabular-nums">120 restaurants · 3,000 dishes</span>
+    <main className="min-h-screen bg-paper text-ink lg:grid lg:grid-cols-2">
+      <section className="relative isolate flex min-h-[340px] flex-col overflow-hidden bg-ink px-6 py-7 text-paper sm:px-10 sm:py-9 lg:min-h-screen lg:px-16 lg:py-12" aria-label="About Twiggy Genie">
+        <div className="relative z-10 flex items-center gap-3">
+          <Image
+            src="/twiggy-genie-mark.svg"
+            alt="Twiggy Genie logo"
+            width={52}
+            height={52}
+            priority
+            className="h-12 w-12 rounded-full bg-[#F7F4EE] p-1"
+          />
+          <span className="font-semibold tracking-tight text-lg">Twiggy Genie</span>
         </div>
-      </header>
-      <main className="flex-1 max-w-5xl w-full mx-auto px-5 py-12 md:py-16 grid md:grid-cols-12 gap-12 items-start">
-        <div className="md:col-span-6 space-y-5 pt-2">
-          <h1 className="text-3xl md:text-[38px] font-semibold tracking-tight leading-[1.12] text-ink">
-            Order what you actually asked for.
+
+        <div className="relative z-10 mt-16 max-w-xl sm:mt-20 lg:mt-28">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#D4B891]">
+            Neighborhood food, well chosen
+          </p>
+          <h1 className="mt-5 font-editorial text-[46px] leading-[0.98] tracking-tight text-paper sm:text-6xl lg:text-[68px]">
+            A good meal,
+            <br />
+            close to home.
           </h1>
-          <p className="text-[15px] leading-relaxed text-secondary max-w-md">
-            Sign in to order with server-verified diet, allergen, price, and confirmation rules.
+          <p className="mt-6 max-w-md text-[15px] leading-7 text-paper/80 sm:text-base">
+            Find something worth sitting down for. The food is local. The choice is yours.
           </p>
         </div>
-        <div className="md:col-span-6">
-          <div className="bg-surface border border-hairline rounded-lg p-6">
-            <div className="flex border-b border-hairline -mx-6 px-6 mb-5 gap-6">
+
+        <Image
+          src="/twiggy-genie-mark.svg"
+          alt=""
+          aria-hidden="true"
+          width={230}
+          height={230}
+          className="pointer-events-none absolute -bottom-12 right-4 h-48 w-48 rotate-[-9deg] opacity-[0.12] sm:h-56 sm:w-56 lg:bottom-16 lg:right-10"
+        />
+
+        <div className="relative z-10 mt-auto hidden max-w-xl border-t border-paper/20 pt-6 sm:block lg:pt-8">
+          <div className="grid grid-cols-3 gap-4 text-[10px] font-semibold uppercase tracking-[0.09em] text-paper/85 sm:text-[11px]">
+            <span>Your diet, respected</span>
+            <span>Prices up front</span>
+            <span>You confirm the order</span>
+          </div>
+        </div>
+      </section>
+
+      <section className="flex min-h-[560px] items-center justify-center px-5 py-12 sm:px-10 lg:min-h-screen lg:px-16" aria-label="Sign in or create an account">
+        <div className="w-full max-w-[500px]">
+          <div className="mb-9">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-accent">
+              Back at your table
+            </p>
+            <h2 className="mt-3 font-editorial text-[42px] leading-tight tracking-tight text-ink sm:text-5xl">
+              {mode === "signin" ? "Welcome back." : "Make yourself at home."}
+            </h2>
+            <p className="mt-3 text-sm leading-6 text-secondary">
+              {mode === "signin"
+                ? "Sign in to continue with food that fits."
+                : "A few details help us find food that fits your table."}
+            </p>
+          </div>
+
+          <div>
+            <div role="tablist" aria-label="Account options" className="mb-7 flex gap-2 border-b border-hairline pb-2">
               {([ ["signin", "Sign in"], ["signup", "Create account"] ] as const).map(
                 ([key, label]) => (
                   <button
                     key={key}
                     type="button"
+                    role="tab"
+                    aria-selected={mode === key}
                     onClick={() => { setMode(key); setError(null); }}
-                    className={`pb-3 text-sm font-medium transition-colors border-b-2 -mb-px ${
-                      mode === key ? "border-accent text-ink" : "border-transparent text-muted hover:text-ink"
+                    className={`rounded-md px-4 py-2.5 text-sm font-medium transition-colors ${
+                      mode === key ? "bg-subtle text-ink" : "text-muted hover:bg-subtle/70 hover:text-ink"
                     }`}
                   >
                     {label}
@@ -178,13 +223,17 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                 <input type="password" required minLength={6} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === "signup" ? "new-password" : "current-password"} className="mt-1.5 w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink" />
               </label>
               {error && <div role="alert" className="p-3 rounded border border-danger/30 bg-dangerSoft text-danger text-xs leading-relaxed">{error}</div>}
-              <button type="submit" disabled={busy} className="w-full h-10 rounded bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-sm font-medium">
+              <button type="submit" disabled={busy} className="mt-2 flex h-12 w-full items-center justify-center rounded-md bg-accent px-4 text-paper text-sm font-semibold transition-colors hover:bg-accent-hover disabled:opacity-60">
                 {busy ? "Working…" : mode === "signin" ? "Sign in" : "Create account"}
               </button>
             </form>
+            <div className="mt-8 border-t border-hairline pt-5 text-xs leading-5 text-secondary">
+              <p>Diet and allergen checks are part of every order.</p>
+              <p className="mt-1 font-medium text-ink">Nothing is placed until you confirm.</p>
+            </div>
           </div>
         </div>
+      </section>
       </main>
-    </div>
   );
 }

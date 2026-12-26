@@ -3,10 +3,52 @@ from __future__ import annotations
 from typing import Any
 
 from agent.genie import GenieAgent
-from agent.models import FakeModel, ModelTurnResponse, ToolCallRequest
+from agent.confirm_gate import ConfirmGateState
+from agent.models import FakeModel, LocalPlannerAdapter, ModelTurnResponse, ToolCallRequest
+from agent.prompt import build_system_prompt
 from api.auth import create_user_and_token
 from api.db import Database
 from evals.inprocess_mcp import RealSchemaInProcessMCPClient
+
+
+def test_system_prompt_supports_general_conversation_without_food_tool_calls() -> None:
+    prompt = build_system_prompt({"city": "Bengaluru", "diet": "veg", "allergens": [], "budget": None})
+    assert "general conversation" in prompt.lower()
+    assert "without calling ordering tools" in prompt.lower()
+    assert "do not add an unsolicited invitation to order" in prompt.lower()
+
+
+async def test_local_planner_price_word_is_not_misread_as_rice(temp_db: Database) -> None:
+    user, tok = create_user_and_token(db=temp_db, city="Bengaluru", diet="veg")
+    class RecordingClient:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def list_tools(self) -> list[dict[str, Any]]:
+            return [{"name": "search_restaurants", "description": "search", "parameters": {"type": "object", "properties": {}}}]
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            self.calls.append(name)
+            return {"count": 0, "results": []}
+
+    mcp = RecordingClient()
+    out = await GenieAgent(model=LocalPlannerAdapter()).run_turn(
+        user=user,
+        bearer_token=tok,
+        message="What does price mean?",
+        mcp_client=mcp,
+    )
+    assert mcp.calls == []
+    assert "rice" not in out["reply"].lower()
+
+
+def test_confirmation_gate_state_rejects_client_tampering() -> None:
+    state = ConfirmGateState(status="previewed", confirmation_id="prv_valid", total=2500, requires_high_value_ack=True, user_id="user-a")
+    payload = state.to_dict()
+    payload["yes_count"] = 1
+    restored = ConfirmGateState.from_dict(payload, "user-a")
+    assert restored.status == "idle"
+    assert ConfirmGateState.from_dict(state.to_dict(), "user-b").status == "idle"
 
 
 class _ExplodingMCPClient:
