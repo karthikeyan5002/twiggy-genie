@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from agent.confirm_gate import ConfirmGateState
+
 from api.auth import (
     authenticate_password,
     check_auth_rate_limit,
@@ -403,7 +405,11 @@ def api_clear_cart(user: dict[str, Any] = Depends(require_user)) -> dict[str, An
 
 @app.post("/api/orders/preview")
 def api_preview_order(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
-    return preview_order(user)
+    preview = preview_order(user)
+    gate = ConfirmGateState(user_id=user["id"])
+    gate.on_preview(preview)
+    preview["gate_state"] = gate.to_dict()
+    return preview
 
 
 @app.post("/api/orders/place")
