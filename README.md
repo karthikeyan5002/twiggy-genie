@@ -23,7 +23,11 @@ cd web
 npm install
 npm run dev
 ```
-Open `http://localhost:3000`. Use **Quick start** to mint an isolated guest profile immediately, or create an email/password account (Argon2, rate-limited login/signup, server-side logout revocation, expiring session tokens).
+Open `http://localhost:3000`. Create an email/password account or sign in with Supabase Auth. The Next.js middleware protects `/app`, and FastAPI verifies each Supabase access token before resolving the app profile. The local profile, cart, and order data remain in the configured FastAPI database.
+
+Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in the root `.env`, and `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in `web/.env.local`. The Supabase project URL and publishable key are available in the Supabase dashboard's API settings. Add `http://localhost:3000/auth/callback` to the Auth URL allow list when email confirmation is enabled.
+
+The Supabase Postgres schema and relationships are documented in [docs/SUPABASE_DB.md](docs/SUPABASE_DB.md). The project is seeded with the 120 restaurants and 3,000 dishes from `data/`. FastAPI connects with the server-only `twiggy_api` role; its database URL stays in the ignored root `.env` and is never exposed to the web client.
 
 ### 3. Tests, red-team & evals
 ```bash

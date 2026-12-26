@@ -9,11 +9,17 @@ from api.db import Database, get_db
 DATA_DIR = ROOT_DIR / "data"
 
 
-def seed_database(db: Database | None = None, data_dir: Path | None = None) -> tuple[int, int]:
+def seed_database(
+    db: Database | None = None,
+    data_dir: Path | None = None,
+    *,
+    initialize_schema: bool = True,
+) -> tuple[int, int]:
     """Idempotently load restaurants.json and dishes.json into the database."""
     target_db = db or get_db()
     src = data_dir or DATA_DIR
-    target_db.init_schema()
+    if initialize_schema:
+        target_db.init_schema()
 
     restaurants = json.loads((src / "restaurants.json").read_text(encoding="utf-8"))
     dishes = json.loads((src / "dishes.json").read_text(encoding="utf-8"))

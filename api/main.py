@@ -50,11 +50,15 @@ mcp_mount = DynamicMCPMount()
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     db = get_db()
-    db.init_schema()
+    supabase_managed = db.is_postgres and bool(get_settings().supabase_url)
+    # Supabase's production schema is migration-managed; the runtime database
+    # role only needs data access and must not need CREATE/ALTER privileges.
+    if not supabase_managed:
+        db.init_schema()
     with db.transaction() as tx:
         count = tx.fetchone("SELECT COUNT(*) AS n FROM restaurants")["n"]
     if int(count) == 0:
-        seed_database(db)
+        seed_database(db, initialize_schema=not supabase_managed)
     server = mcp_mount.reset()
     async with server.session_manager.run():
         yield

@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Any
 
+import httpx
+
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
@@ -326,9 +328,112 @@ def resolve_bearer_token(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     token = _extract_raw_token(raw_token)
-    tok_hash = hash_token(token)
     target_db = db or get_db()
     current_time = now or utc_now()
+
+    # Supabase Auth access tokens are verified by the Auth server before their
+    # subject is used as the local user id. Existing signed Twiggy tokens remain
+    # supported for evals and already-issued sessions.
+    if token.count(".") == 2:
+        settings = get_settings()
+        if settings.supabase_url and settings.supabase_publishable_key:
+            try:
+                response = httpx.get(
+                    f"{settings.supabase_url.rstrip('/')}/auth/v1/user",
+                    headers={
+                        "apikey": settings.supabase_publishable_key,
+                        "Authorization": f"Bearer {token}",
+                    },
+                    timeout=5.0,
+                )
+            except httpx.HTTPError as exc:
+                raise DomainError(
+                    code="AUTH_UNAVAILABLE",
+                    message="Authentication could not be verified right now.",
+                    rule="auth_required",
+                    next_step="Try again in a moment.",
+                    status_code=503,
+                ) from exc
+            if response.status_code == 429 or response.status_code >= 500:
+                raise DomainError(
+                    code="AUTH_UNAVAILABLE",
+                    message="Authentication could not be verified right now.",
+                    rule="auth_required",
+                    next_step="Try again in a moment.",
+                    status_code=503,
+                )
+            if response.is_success:
+                auth_user = response.json()
+                auth_id = str(auth_user.get("id") or "")
+                if auth_id:
+                    metadata = auth_user.get("user_metadata") or {}
+                    email = auth_user.get("email")
+                    created_at = auth_user.get("created_at") or current_time.isoformat()
+                    profile_city = _clean_city(str(metadata.get("city") or "Bengaluru"))
+                    profile_address = str(metadata.get("address") or "")
+                    try:
+                        profile_diet = normalize_diet(metadata.get("diet"))
+                    except DomainError:
+                        profile_diet = "veg"
+                    raw_allergens = metadata.get("allergens")
+                    normalized_allergens = normalize_allergens(
+                        raw_allergens if isinstance(raw_allergens, list) else []
+                    )
+                    try:
+                        raw_budget = metadata.get("budget")
+                        profile_budget = int(raw_budget) if raw_budget is not None else None
+                        if profile_budget is not None and profile_budget < 0:
+                            profile_budget = None
+                    except (TypeError, ValueError):
+                        profile_budget = None
+                    with target_db.transaction(immediate=True) as tx:
+                        existing = tx.fetchone("SELECT * FROM users WHERE id = ?", (auth_id,))
+                        if not existing and email:
+                            existing = tx.fetchone(
+                                "SELECT * FROM users WHERE lower(email) = ?",
+                                (str(email).strip().lower(),),
+                            )
+                            if existing and not (
+                                auth_user.get("email_confirmed_at") or auth_user.get("confirmed_at")
+                            ):
+                                raise DomainError(
+                                    code="EMAIL_CONFIRMATION_REQUIRED",
+                                    message="Confirm this email address before linking your existing profile.",
+                                    rule="email_verification",
+                                    next_step="Use the confirmation link sent by Supabase, then sign in again.",
+                                    status_code=403,
+                                )
+                        if existing:
+                            return serialize_user(existing)
+                        tx.execute(
+                            """
+                            INSERT INTO users (id, email, display_name, city, address, diet,
+                                allergens_json, budget, is_eval, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                            ON CONFLICT (id) DO NOTHING
+                            """,
+                            (
+                                auth_id,
+                                email,
+                                str(metadata.get("display_name") or "Guest"),
+                                profile_city,
+                                profile_address,
+                                profile_diet,
+                                json.dumps(
+                                    sorted(
+                                        normalized_allergens.canonical
+                                        | normalized_allergens.unverifiable
+                                    )
+                                ),
+                                profile_budget,
+                                created_at,
+                            ),
+                        )
+                        row = tx.fetchone("SELECT * FROM users WHERE id = ?", (auth_id,))
+                    if row:
+                        return serialize_user(row)
+
+    tok_hash = hash_token(token)
     with target_db.transaction() as tx:
         row = tx.fetchone(
             """

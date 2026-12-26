@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     eval_token_ttl_hours: int = 24
     demo_user_password: str = ""
 
+    supabase_url: str = ""
+    supabase_publishable_key: str = ""
+
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
     groq_api_key: str = ""

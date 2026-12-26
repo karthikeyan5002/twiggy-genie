@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
+import { createClient } from "@/lib/supabase/client";
 import type { Diet, UserProfile } from "@/lib/types";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
@@ -18,7 +20,8 @@ interface AuthScreenProps {
 }
 
 export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
-  const [mode, setMode] = useState<"guest" | "signin" | "signup">("guest");
+  const router = useRouter();
+  const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -30,54 +33,59 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  function toggleAllergen(a: string) {
-    setSelectedAllergens((prev) =>
-      prev.includes(a) ? prev.filter((item) => item !== a) : [...prev, a]
-    );
-  }
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
     setError(null);
     setBusy(true);
     try {
       const parsedBudget = budget.trim() ? Number(budget) : null;
-      if (parsedBudget !== null && (Number.isNaN(parsedBudget) || parsedBudget < 0)) {
-        setError("Enter a valid rupee amount for budget, or leave it blank.");
-        setBusy(false);
-        return;
+      if (parsedBudget !== null && (!Number.isFinite(parsedBudget) || parsedBudget < 0)) {
+        throw new Error("Enter a valid rupee amount for budget, or leave it blank.");
       }
 
-      if (mode === "guest") {
-        const res = await api.createGuestToken({
-          city,
-          diet,
-          allergens: selectedAllergens,
-          budget: parsedBudget,
-        });
-        onAuthenticated(res.token, res.user);
-      } else if (mode === "signin") {
-        const res = await api.login({ email: email.trim(), password });
-        onAuthenticated(res.token, res.user);
-      } else {
-        const res = await api.signup({
+      const supabase = createClient();
+      if (mode === "signin") {
+        const { data, error: authError } = await supabase.auth.signInWithPassword({
           email: email.trim(),
           password,
-          display_name: displayName.trim() || "Guest",
-          city,
-          address: address.trim(),
-          diet,
-          allergens: selectedAllergens,
-          budget: parsedBudget,
         });
-        onAuthenticated(res.token, res.user);
-      }
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
+        if (authError) throw authError;
+        if (!data.session) throw new Error("Sign in did not return an active session.");
+        const profile = await api.getProfile(data.session.access_token);
+        onAuthenticated(data.session.access_token, profile);
+        router.replace("/app");
       } else {
-        setError("Could not reach the backend server. Confirm it is running on port 8000.");
+        const { data, error: authError } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=/app`,
+            data: {
+              display_name: displayName.trim() || "Guest",
+              city,
+              address: address.trim(),
+              diet,
+              allergens: selectedAllergens,
+              budget: parsedBudget,
+            },
+          },
+        });
+        if (authError) throw authError;
+        if (!data.session) {
+          setMode("signin");
+          setError("Check your email to confirm your account, then sign in.");
+          return;
+        }
+        const profile = await api.getProfile(data.session.access_token);
+        onAuthenticated(data.session.access_token, profile);
+        router.replace("/app");
       }
+    } catch (caught) {
+      setError(
+        caught instanceof ApiError || caught instanceof Error
+          ? caught.message
+          : "Could not reach Supabase or the backend server."
+      );
     } finally {
       setBusy(false);
     }
@@ -94,223 +102,85 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
           <span className="text-xs text-muted tabular-nums">120 restaurants · 3,000 dishes</span>
         </div>
       </header>
-
       <main className="flex-1 max-w-5xl w-full mx-auto px-5 py-12 md:py-16 grid md:grid-cols-12 gap-12 items-start">
         <div className="md:col-span-6 space-y-5 pt-2">
           <h1 className="text-3xl md:text-[38px] font-semibold tracking-tight leading-[1.12] text-ink">
             Order what you actually asked for.
           </h1>
           <p className="text-[15px] leading-relaxed text-secondary max-w-md">
-            Ask in plain English for a meal, spice level, price limit, or arrival time. The
-            assistant picks and explains; the server verifies allergens, diet, price limits,
-            and open restaurants before anything enters your cart.
+            Sign in to order with server-verified diet, allergen, price, and confirmation rules.
           </p>
-          <div className="pt-4 border-t border-hairline space-y-3 text-sm text-secondary max-w-md">
-            <div className="flex items-baseline gap-3">
-              <span className="text-xs font-mono text-muted tabular-nums">01</span>
-              <span>Nothing is ordered until you approve the preview. Orders above ₹2,000 ask twice.</span>
-            </div>
-            <div className="flex items-baseline gap-3">
-              <span className="text-xs font-mono text-muted tabular-nums">02</span>
-              <span>Untracked allergens are flagged rather than assumed safe.</span>
-            </div>
-            <div className="flex items-baseline gap-3">
-              <span className="text-xs font-mono text-muted tabular-nums">03</span>
-              <span>Prices are dish totals with no delivery fee or tax. ETA uses 30 km/h from city centre.</span>
-            </div>
-          </div>
         </div>
-
         <div className="md:col-span-6">
           <div className="bg-surface border border-hairline rounded-lg p-6">
             <div className="flex border-b border-hairline -mx-6 px-6 mb-5 gap-6">
-              {(
-                [
-                  ["guest", "Quick start"],
-                  ["signin", "Sign in"],
-                  ["signup", "Create account"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setMode(key);
-                    setError(null);
-                  }}
-                  className={`pb-3 text-sm font-medium transition-colors border-b-2 -mb-px ${
-                    mode === key
-                      ? "border-accent text-ink"
-                      : "border-transparent text-muted hover:text-ink"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+              {([ ["signin", "Sign in"], ["signup", "Create account"] ] as const).map(
+                ([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => { setMode(key); setError(null); }}
+                    className={`pb-3 text-sm font-medium transition-colors border-b-2 -mb-px ${
+                      mode === key ? "border-accent text-ink" : "border-transparent text-muted hover:text-ink"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                )
+              )}
             </div>
-
             <form onSubmit={handleSubmit} className="space-y-4">
               {mode === "signup" && (
-                <div>
-                  <label className="block text-xs font-medium text-secondary mb-1.5">Name</label>
-                  <input
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Karthikeyan"
-                    className="w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink placeholder:text-muted focus:outline-none focus:border-accent"
-                  />
-                </div>
-              )}
-
-              {(mode === "signin" || mode === "signup") && (
                 <>
-                  <div>
-                    <label className="block text-xs font-medium text-secondary mb-1.5">Email</label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink placeholder:text-muted focus:outline-none focus:border-accent"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-secondary mb-1.5">Password</label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={mode === "signup" ? "At least 6 characters" : "Your password"}
-                      className="w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink placeholder:text-muted focus:outline-none focus:border-accent"
-                    />
-                  </div>
-                </>
-              )}
-
-              {mode !== "signin" && (
-                <>
+                  <label className="block text-xs font-medium text-secondary">
+                    Name
+                    <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} className="mt-1.5 w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink" />
+                  </label>
                   <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1.5">City</label>
-                      <select
-                        value={city}
-                        onChange={(e) => setCity(e.target.value)}
-                        className="w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink focus:outline-none focus:border-accent"
-                      >
-                        {CITIES.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
+                    <label className="block text-xs font-medium text-secondary">
+                      City
+                      <select value={city} onChange={(event) => setCity(event.target.value)} className="mt-1.5 w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink">
+                        {CITIES.map((item) => <option key={item}>{item}</option>)}
                       </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1.5">
-                        Default budget (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={budget}
-                        onChange={(e) => setBudget(e.target.value)}
-                        placeholder="Optional"
-                        className="w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink tabular-nums placeholder:text-muted focus:outline-none focus:border-accent"
-                      />
-                    </div>
-                  </div>
-
-                  {mode === "signup" && (
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1.5">
-                        Delivery address (optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={address}
-                        onChange={(e) => setAddress(e.target.value)}
-                        placeholder={`Leave blank to use ${city} city centre`}
-                        className="w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink placeholder:text-muted focus:outline-none focus:border-accent"
-                      />
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="block text-xs font-medium text-secondary mb-1.5">Diet</label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {DIETS.map((d) => (
-                        <button
-                          key={d.value}
-                          type="button"
-                          onClick={() => setDiet(d.value)}
-                          className={`h-9 rounded border text-xs font-medium transition-colors ${
-                            diet === d.value
-                              ? "border-accent bg-accent-soft text-accent"
-                              : "border-hairline bg-paper text-secondary hover:border-muted"
-                          }`}
-                        >
-                          {d.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-secondary mb-1.5">
-                      Allergens to avoid
                     </label>
+                    <label className="block text-xs font-medium text-secondary">
+                      Budget (₹)
+                      <input type="number" min="0" value={budget} onChange={(event) => setBudget(event.target.value)} className="mt-1.5 w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink" />
+                    </label>
+                  </div>
+                  <label className="block text-xs font-medium text-secondary">
+                    Delivery address
+                    <input value={address} onChange={(event) => setAddress(event.target.value)} className="mt-1.5 w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink" />
+                  </label>
+                  <label className="block text-xs font-medium text-secondary">
+                    Diet
+                    <select value={diet} onChange={(event) => setDiet(event.target.value as Diet)} className="mt-1.5 w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink">
+                      {DIETS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                    </select>
+                  </label>
+                  <fieldset>
+                    <legend className="text-xs font-medium text-secondary mb-1.5">Allergens to avoid</legend>
                     <div className="flex flex-wrap gap-1.5">
-                      {ALLERGENS.map((a) => {
-                        const active = selectedAllergens.includes(a);
-                        return (
-                          <button
-                            key={a}
-                            type="button"
-                            onClick={() => toggleAllergen(a)}
-                            className={`px-2.5 py-1 rounded border text-xs transition-colors ${
-                              active
-                                ? "border-accent bg-accent-soft text-accent font-medium"
-                                : "border-hairline bg-paper text-secondary hover:border-muted"
-                            }`}
-                          >
-                            {a.replace("_", " ")}
-                          </button>
-                        );
+                      {ALLERGENS.map((item) => {
+                        const active = selectedAllergens.includes(item);
+                        return <button key={item} type="button" onClick={() => setSelectedAllergens((current) => active ? current.filter((value) => value !== item) : [...current, item])} className={`px-2.5 py-1 rounded border text-xs ${active ? "border-accent bg-accent-soft text-accent font-medium" : "border-hairline bg-paper text-secondary"}`}>{item.replace("_", " ")}</button>;
                       })}
                     </div>
-                  </div>
+                  </fieldset>
                 </>
               )}
-
-              {error && (
-                <div className="p-3 rounded border border-danger/30 bg-dangerSoft text-danger text-xs leading-relaxed">
-                  {error}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full h-10 rounded bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-sm font-medium transition-colors"
-              >
-                {busy
-                  ? "Starting session..."
-                  : mode === "guest"
-                  ? "Start ordering"
-                  : mode === "signin"
-                  ? "Sign in"
-                  : "Create account"}
+              <label className="block text-xs font-medium text-secondary">
+                Email
+                <input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" className="mt-1.5 w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink" />
+              </label>
+              <label className="block text-xs font-medium text-secondary">
+                Password
+                <input type="password" required minLength={6} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === "signup" ? "new-password" : "current-password"} className="mt-1.5 w-full h-10 px-3 rounded border border-hairline bg-paper text-sm text-ink" />
+              </label>
+              {error && <div role="alert" className="p-3 rounded border border-danger/30 bg-dangerSoft text-danger text-xs leading-relaxed">{error}</div>}
+              <button type="submit" disabled={busy} className="w-full h-10 rounded bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-sm font-medium">
+                {busy ? "Working…" : mode === "signin" ? "Sign in" : "Create account"}
               </button>
-
-              {mode === "guest" && (
-                <p className="text-xs text-muted leading-relaxed">
-                  Creates an isolated profile with a hashed bearer token—no password required. You
-                  can change your diet, allergens, or address any time in Profile.
-                </p>
-              )}
             </form>
           </div>
         </div>
