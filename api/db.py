@@ -68,7 +68,13 @@ class Database:
         import psycopg
         from psycopg.rows import dict_row
 
-        return psycopg.connect(self.database_url, row_factory=dict_row, autocommit=False)
+        # Supabase transaction pooling does not support prepared statements.
+        return psycopg.connect(
+            self.database_url,
+            row_factory=dict_row,
+            autocommit=False,
+            prepare_threshold=None,
+        )
 
     @contextmanager
     def transaction(self, immediate: bool = False) -> Iterator[_Session]:
