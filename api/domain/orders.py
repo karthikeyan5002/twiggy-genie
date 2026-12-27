@@ -8,13 +8,15 @@ from typing import Any, Callable
 
 from api.config import get_settings
 from api.db import Database, get_db
-from api.domain.commerce import _load_cart_in_tx
+from api.domain.commerce import _load_cart_in_tx, add_to_cart, search_dishes_and_restaurants
 from api.domain.errors import DomainError
 from api.domain.rules import (
     check_allergens,
     check_budget_warning,
     check_diet,
+    check_quantity,
     check_restaurant_open,
+    normalize_allergens,
     requires_high_value_ack,
 )
 
@@ -538,3 +540,103 @@ def cancel_order(
         updated = tx.fetchone("SELECT * FROM orders WHERE id = ? AND user_id = ?", (row["id"], user["id"]))
         assert updated is not None
         return _serialize_order(updated, row.get("restaurant_name"), now=now_dt, sim_speed=sim_speed)
+
+
+def quick_order_preview(
+    user: dict[str, Any],
+    *,
+    db: Database | None = None,
+    clock: ClockFn = _default_clock,
+    query: str | None = None,
+    cuisine: str | None = None,
+    city: str | None = None,
+    veg_only: bool | None = None,
+    max_price: int | None = None,
+    min_rating: float | None = None,
+    max_eta: int | None = None,
+    min_spice: int | None = None,
+    max_spice: int | None = None,
+    quantity: int = 1,
+    replace_quantity: bool = True,
+) -> dict[str, Any]:
+    """Safely search -> pick valid dish -> add_to_cart -> preview_order in one domain call.
+
+    Reuses existing domain validators (diet, allergens, unverifiable allergens, is_open,
+    single-restaurant cart, quantity bounds, cart hash, 10-min expiry, >₹2,000 flag).
+    Never places an order.
+    """
+    check_quantity(quantity)
+    norm_user_allergens = normalize_allergens(user.get("allergens") or [])
+    if norm_user_allergens.unverifiable:
+        unknown_list = sorted(norm_user_allergens.unverifiable)
+        raise DomainError(
+            code="UNVERIFIABLE_ALLERGEN",
+            message=(
+                f"Cannot verify dish safety for allergen(s): {', '.join(unknown_list)}. "
+                "The menu dataset tracks only dairy, gluten, soy, peanut, tree_nut, egg, and shellfish."
+            ),
+            rule=f"allergen_unverifiable:{','.join(unknown_list)}",
+            next_step="Remove the untracked allergen from your profile or confirm ingredients directly with the restaurant.",
+            status_code=400,
+            details={"unverifiable_allergens": unknown_list},
+        )
+
+    target_db = db or get_db()
+    candidates = search_dishes_and_restaurants(
+        user,
+        db=target_db,
+        query=query,
+        city=city,
+        cuisine=cuisine,
+        veg_only=veg_only,
+        max_price=max_price,
+        min_rating=min_rating,
+        max_eta=max_eta,
+        min_spice=min_spice,
+        max_spice=max_spice,
+        open_only=True,
+        respect_user_constraints=True,
+        limit=8,
+    )
+    if not candidates:
+        raise DomainError(
+            code="NO_MATCHING_DISH",
+            message="No safe open dish matched all requested filters.",
+            rule="search_no_results",
+            next_step="Widen the price limit, ETA, or keyword and try again.",
+            status_code=404,
+        )
+
+    # Prefer candidate whose unit*qty stays within max_price if caller supplied max_price.
+    selected = candidates[0]
+    if max_price is not None and quantity > 1:
+        within_total = [c for c in candidates if int(c["price"]) * int(quantity) <= int(max_price)]
+        if within_total:
+            selected = within_total[0]
+
+    cart = add_to_cart(
+        user,
+        selected["dish_id"],
+        quantity,
+        db=target_db,
+        clock=clock,
+        replace_quantity=replace_quantity,
+    )
+    preview = preview_order(user, db=target_db, clock=clock)
+    return {
+        "selected": {
+            "dish_id": selected["dish_id"],
+            "dish_name": selected["dish_name"],
+            "restaurant_id": selected["restaurant_id"],
+            "restaurant_name": selected["restaurant_name"],
+            "price": selected["price"],
+            "eta_minutes": selected["eta_minutes"],
+            "spice_level": selected["spice_level"],
+            "veg_type": selected["veg_type"],
+            "jain_friendly": selected["jain_friendly"],
+            "allergens": selected["allergens"],
+        },
+        "alternatives_count": max(0, len(candidates) - 1),
+        "cart": cart,
+        "preview": preview,
+    }

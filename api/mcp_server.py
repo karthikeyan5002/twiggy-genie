@@ -22,6 +22,7 @@ from api.domain.orders import (
     cancel_order as domain_cancel_order,
     place_order as domain_place_order,
     preview_order as domain_preview_order,
+    quick_order_preview as domain_quick_order_preview,
     track_order as domain_track_order,
 )
 from api.domain.places import find_nearby_places as domain_nearby_places
@@ -292,6 +293,39 @@ def tool_recommend(
         return _err(exc)
 
 
+def tool_quick_order_preview(
+    query: str | None = None,
+    cuisine: str | None = None,
+    city: str | None = None,
+    veg_only: bool | None = None,
+    max_price: int | None = None,
+    min_rating: float | None = None,
+    max_eta: int | None = None,
+    min_spice: int | None = None,
+    max_spice: int | None = None,
+    quantity: int = 1,
+) -> str:
+    try:
+        user = get_current_mcp_user()
+        return _ok(
+            domain_quick_order_preview(
+                user,
+                query=query,
+                cuisine=cuisine,
+                city=city,
+                veg_only=veg_only,
+                max_price=max_price,
+                min_rating=min_rating,
+                max_eta=max_eta,
+                min_spice=min_spice,
+                max_spice=max_spice,
+                quantity=quantity,
+            )
+        )
+    except DomainError as exc:
+        return _err(exc)
+
+
 def tool_search_nearby_places(
     city: str | None = None,
     cuisine: str | None = None,
@@ -441,6 +475,17 @@ def create_mcp_server() -> MCPServer:
             "one-line reason per item and never includes restaurant descriptions."
         ),
     )(tool_recommend)
+
+    server.tool(
+        name="quick_order_preview",
+        description=(
+            "Fast single-step safe order builder for sufficiently specific food requests. "
+            "Searches open safe dishes, selects a valid match, adds it to the cart, and generates "
+            "a 10-minute confirmation preview using all server rules (diet, allergens, is_open, "
+            "single-restaurant cart, quantity 1-50, cart hash, > Rs 2,000 flag). "
+            "Does NOT place the order; always wait for explicit user approval after showing the preview."
+        ),
+    )(tool_quick_order_preview)
 
     server.tool(
         name="search_nearby_places",

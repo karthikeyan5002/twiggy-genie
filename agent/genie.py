@@ -1,7 +1,27 @@
 from __future__ import annotations
 
+import asyncio
+import re
 import time
+import weakref
+from contextlib import AsyncExitStack
 from typing import Any, AsyncIterator
+
+import httpx
+
+_http_pools: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+def _get_pooled_http_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _http_pools.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=45.0,
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+        )
+        _http_pools[loop] = client
+    return client
 
 from agent.confirm_gate import ConfirmGateState, evaluate_user_reply
 from agent.mcp_client import GenieMCPClient
@@ -11,10 +31,50 @@ from agent.prompt import build_system_prompt
 MAX_TOOL_CALLS_PER_TURN = 6
 MAX_RESULT_ROWS = 8
 MAX_CARDS_PER_EVENT = 6
+MAX_HISTORY_MESSAGES = 6
+MAX_HISTORY_CHARS = 400
 STRIPPED_MODEL_TOOLS = frozenset({"place_order"})
+
+# Explicit allow-list of side-effect-free operations eligible for concurrent asyncio.gather.
+READ_ONLY_TOOLS = frozenset(
+    {
+        "search_restaurants",
+        "search_nearby_places",
+        "recommend",
+        "get_menu",
+        "view_cart",
+        "track_order",
+    }
+)
+
+
+def _deterministic_fast_reply(message: str, gate: ConfirmGateState) -> str | None:
+    """Handle trivial zero-LLM turns in code (< 1 ms) when not in a preview flow."""
+    if gate.status == "previewed":
+        return None
+    cleaned = re.sub(r"[!?.,]+$", "", (message or "").strip().lower()).strip()
+    if not cleaned:
+        return None
+    if cleaned in {"hi", "hello", "hey", "good morning", "good afternoon", "good evening"}:
+        return "Hi, I'm Genie. Ask for a meal, nearby places, recommendations, or anything about how Twiggy works."
+    if cleaned in {"how do you calculate delivery time", "how does eta work", "how is eta calculated"}:
+        return "ETA is dish prep time plus travel time at 30 km/h from your saved location or city centre."
+    if cleaned in {"something nice", "surprise me"}:
+        return "What cuisine or type of food are you in the mood for?"
+    return None
 
 
 def _summarize_tool_call(name: str, args: dict[str, Any]) -> str:
+    if name == "quick_order_preview":
+        parts = []
+        if args.get("query"):
+            parts.append(str(args["query"]))
+        if args.get("max_price") is not None:
+            parts.append(f"<= ₹{args['max_price']}")
+        if args.get("max_eta") is not None:
+            parts.append(f"<= {args['max_eta']} min")
+        suffix = f" ({', '.join(parts)})" if parts else ""
+        return f"searched, added & previewed{suffix}"
     if name == "search_restaurants":
         parts = []
         if args.get("query"):
@@ -59,6 +119,10 @@ def _summarize_tool_result(name: str, result: dict[str, Any]) -> str:
     if "error" in result:
         err = result["error"]
         return f"blocked ({err.get('code', 'ERROR')}): {err.get('message', '')}"
+    if name == "quick_order_preview":
+        prv = result.get("preview") or {}
+        hv = " · 2x confirm needed" if prv.get("requires_high_value_ack") else ""
+        return f"preview ready: ₹{prv.get('total', 0)}, ~{prv.get('eta_minutes', 0)} min{hv}"
     if name == "search_restaurants":
         n = len(result.get("results") or [])
         return f"found {n} safe match{'es' if n != 1 else ''}"
@@ -104,6 +168,28 @@ def trim_tool_result_for_model(name: str, result: dict[str, Any]) -> dict[str, A
                 "rule": err.get("rule"),
                 "next_step": err.get("next_step"),
             }
+        }
+    if name == "quick_order_preview":
+        sel = result.get("selected") or {}
+        prv = result.get("preview") or {}
+        return {
+            "selected": {
+                "dish_id": sel.get("dish_id"),
+                "dish_name": sel.get("dish_name"),
+                "restaurant_name": sel.get("restaurant_name"),
+                "price": sel.get("price"),
+                "eta_minutes": sel.get("eta_minutes"),
+            },
+            "alternatives_count": result.get("alternatives_count", 0),
+            "preview": {
+                "confirmation_id": prv.get("confirmation_id"),
+                "total": prv.get("total"),
+                "eta_minutes": prv.get("eta_minutes"),
+                "requires_high_value_ack": prv.get("requires_high_value_ack"),
+                "over_budget": prv.get("over_budget"),
+                "items": prv.get("items"),
+                "warnings": prv.get("warnings"),
+            },
         }
     if name == "search_restaurants":
         rows = result.get("results") or []
@@ -264,6 +350,22 @@ def _extract_cards(name: str, result: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+async def _safe_call_tool(client: Any, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], float]:
+    t0 = time.perf_counter()
+    try:
+        raw_result = await client.call_tool(name, arguments)
+    except Exception as exc:
+        raw_result = {
+            "error": {
+                "code": "TOOL_CALL_FAILED",
+                "message": f"Tool '{name}' failed: {exc}",
+                "rule": "tool_availability",
+                "next_step": "Tell the user the lookup failed and offer a retry or simpler filter.",
+            }
+        }
+    return raw_result, round((time.perf_counter() - t0) * 1000.0, 2)
+
+
 class GenieAgent:
     def __init__(self, model: ModelAdapter) -> None:
         self.model = model
@@ -278,15 +380,36 @@ class GenieAgent:
         history: list[dict[str, Any]] | None = None,
         gate_state: dict[str, Any] | None = None,
         mcp_client: Any | None = None,
+        auth_ms: float = 0.0,
     ) -> AsyncIterator[dict[str, Any]]:
         started = time.perf_counter()
-        client = mcp_client or GenieMCPClient(bearer_token=bearer_token)
         gate = ConfirmGateState.from_dict(gate_state, user["id"])
         total_in = 0
         total_out = 0
         tool_call_count = 0
+        ttft_ms: float | None = None
+        timings: dict[str, Any] = {
+            "auth_ms": auth_ms,
+            "mcp_connect_ms": 0.0,
+            "list_tools_ms": 0.0,
+            "model_calls_ms": [],
+            "tool_calls_ms": [],
+            "parallel_batches": 0,
+            "ttft_ms": None,
+            "total_ms": 0.0,
+        }
 
-        # 1. Run deterministic confirm gate BEFORE touching any LLM.
+        def _mark_ttft() -> None:
+            nonlocal ttft_ms
+            if ttft_ms is None:
+                ttft_ms = round((time.perf_counter() - started) * 1000.0, 2)
+                timings["ttft_ms"] = ttft_ms
+
+        def _finalize_timings() -> dict[str, Any]:
+            timings["total_ms"] = round((time.perf_counter() - started) * 1000.0, 2)
+            return timings
+
+        # 1. Deterministic confirm gate BEFORE touching MCP or any LLM.
         decision = evaluate_user_reply(gate, message=message, action=action)
 
         if decision == "need_second_yes":
@@ -294,6 +417,7 @@ class GenieAgent:
                 f"This order is ₹{gate.total} (over ₹2,000). "
                 "Please confirm once more to place it, or say what you want to change."
             )
+            _mark_ttft()
             yield {"type": "gate", "gate_state": gate.to_dict()}
             yield {"type": "text", "delta": reply}
             yield {
@@ -305,203 +429,282 @@ class GenieAgent:
                 "output_tokens": 0,
                 "model": "confirm-gate",
                 "latency_ms": int((time.perf_counter() - started) * 1000),
+                "timings": _finalize_timings(),
             }
             return
 
-        if decision == "place_order":
-            args = {
-                "confirmation_id": gate.confirmation_id,
-                "high_value_ack": bool(gate.requires_high_value_ack and gate.yes_count >= 2),
-            }
-            yield {
-                "type": "tool_call",
-                "name": "place_order",
-                "summary": _summarize_tool_call("place_order", args),
-                "arguments": args,
-            }
-            tool_call_count += 1
-            try:
-                result = await client.call_tool("place_order", args)
-            except Exception as exc:
-                result = {
-                    "error": {
-                        "code": "TOOL_CALL_FAILED",
-                        "message": f"Order placement tool failed: {exc}",
-                        "rule": "tool_availability",
-                        "next_step": "Check your Orders tab before retrying so you do not duplicate an order.",
-                    }
+        # 2. Deterministic zero-LLM fast-path for trivial greetings / ETA FAQ / bare ambiguity.
+        if decision == "pass_to_model" and not action:
+            fast_reply = _deterministic_fast_reply(message, gate)
+            if fast_reply is not None:
+                _mark_ttft()
+                yield {"type": "gate", "gate_state": gate.to_dict()}
+                yield {"type": "text", "delta": fast_reply}
+                yield {
+                    "type": "done",
+                    "reply": fast_reply,
+                    "gate_state": gate.to_dict(),
+                    "tool_calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "model": "fast-path",
+                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                    "timings": _finalize_timings(),
                 }
-            yield {
-                "type": "tool_result",
-                "name": "place_order",
-                "summary": _summarize_tool_result("place_order", result),
-                "result": result,
-            }
-            if "error" in result:
-                gate.clear()
-                err = result["error"]
-                reply = f"Could not place order: {err.get('message', 'Unknown error')} {err.get('next_step', '')}".strip()
-                yield {"type": "error", "error": err}
-            else:
-                gate.on_placed()
-                reply = (
-                    f"Order placed ({result['order_id']}) from {result.get('restaurant_name')}. "
-                    f"₹{result['total']} total, about {result['eta_minutes']} min."
+                return
+
+        # 3. Open ONE shared MCP session + ONE pooled HTTPX AsyncClient for the entire turn.
+        async with AsyncExitStack() as stack:
+            client = mcp_client or GenieMCPClient(bearer_token=bearer_token)
+            if hasattr(client, "__aenter__") and hasattr(client, "__aexit__"):
+                t_conn = time.perf_counter()
+                client = await stack.enter_async_context(client)
+                timings["mcp_connect_ms"] = getattr(client, "connect_ms", None) or round(
+                    (time.perf_counter() - t_conn) * 1000.0, 2
                 )
-                yield {"type": "order_placed", "order": result}
-                yield {"type": "cart_update", "cart": {"items": [], "item_count": 0, "total": 0, "eta_minutes": 0}}
 
-            yield {"type": "gate", "gate_state": gate.to_dict()}
-            yield {"type": "text", "delta": reply}
-            yield {
-                "type": "done",
-                "reply": reply,
-                "gate_state": gate.to_dict(),
-                "tool_calls": tool_call_count,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "model": "confirm-gate",
-                "latency_ms": int((time.perf_counter() - started) * 1000),
-            }
-            return
-
-        # 2. Fetch tools from MCP server and strictly strip place_order so the model NEVER sees it.
-        all_tools = await client.list_tools()
-        model_tools = [t for t in all_tools if t.get("name") not in STRIPPED_MODEL_TOOLS]
-
-        system_prompt = build_system_prompt(user)
-        convo: list[dict[str, Any]] = []
-        for h in (history or [])[-10:]:
-            role = h.get("role")
-            if role in ("user", "assistant") and h.get("content"):
-                convo.append({"role": role, "content": str(h["content"])})
-        user_text = message.strip() if message.strip() else "I want to change the order."
-        convo.append({"role": "user", "content": user_text})
-
-        final_reply = ""
-        used_model_name = self.model.name
-
-        for _step in range(MAX_TOOL_CALLS_PER_TURN + 1):
-            resp = await self.model.generate(
-                system_prompt=system_prompt,
-                messages=convo,
-                tools=model_tools,
-            )
-            used_model_name = resp.model_name
-            total_in += resp.input_tokens
-            total_out += resp.output_tokens
-
-            if not resp.tool_calls:
-                final_reply = resp.text.strip() or "Tell me what you'd like to order."
-                break
-
-            convo.append(
-                {
-                    "role": "assistant",
-                    "content": resp.text,
-                    "tool_calls": [
-                        {
-                            "id": tc.id,
-                            "name": tc.name,
-                            "arguments": tc.arguments,
-                            **({"raw_part": tc.raw_part} if tc.raw_part else {}),
-                        }
-                        for tc in resp.tool_calls
-                    ],
+            if decision == "place_order":
+                args = {
+                    "confirmation_id": gate.confirmation_id,
+                    "high_value_ack": bool(gate.requires_high_value_ack and gate.yes_count >= 2),
                 }
-            )
-
-            for tc in resp.tool_calls:
-                if tc.name in STRIPPED_MODEL_TOOLS:
-                    blocked = {
-                        "error": {
-                            "code": "TOOL_FORBIDDEN_FOR_MODEL",
-                            "message": "place_order is owned by server confirmation code, not the model.",
-                            "rule": "human_confirmation_gate",
-                            "next_step": "Call preview_order and ask the user to confirm.",
-                        }
-                    }
-                    convo.append(
-                        {"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": blocked}
-                    )
-                    yield {
-                        "type": "tool_result",
-                        "name": tc.name,
-                        "summary": "blocked: only human confirmation can place an order",
-                        "result": blocked,
-                    }
-                    continue
-
-                if tool_call_count >= MAX_TOOL_CALLS_PER_TURN:
-                    final_reply = resp.text.strip() or "Stopped after 6 tool calls. Tell me what to adjust."
-                    break
-
-                tool_call_count += 1
                 yield {
                     "type": "tool_call",
-                    "name": tc.name,
-                    "summary": _summarize_tool_call(tc.name, tc.arguments),
-                    "arguments": tc.arguments,
+                    "name": "place_order",
+                    "summary": _summarize_tool_call("place_order", args),
+                    "arguments": args,
                 }
-                try:
-                    raw_result = await client.call_tool(tc.name, tc.arguments)
-                except Exception as exc:
-                    raw_result = {
-                        "error": {
-                            "code": "TOOL_CALL_FAILED",
-                            "message": f"Tool '{tc.name}' failed: {exc}",
-                            "rule": "tool_availability",
-                            "next_step": "Tell the user the lookup failed and offer a retry or simpler filter.",
-                        }
-                    }
-                trimmed = trim_tool_result_for_model(tc.name, raw_result)
+                tool_call_count += 1
+                result, call_ms = await _safe_call_tool(client, "place_order", args)
+                timings["tool_calls_ms"].append({"name": "place_order", "ms": call_ms})
                 yield {
                     "type": "tool_result",
-                    "name": tc.name,
-                    "summary": _summarize_tool_result(tc.name, raw_result),
-                    "result": trimmed,
+                    "name": "place_order",
+                    "summary": _summarize_tool_result("place_order", result),
+                    "result": result,
                 }
+                if "error" in result:
+                    gate.clear()
+                    err = result["error"]
+                    reply = f"Could not place order: {err.get('message', 'Unknown error')} {err.get('next_step', '')}".strip()
+                    yield {"type": "error", "error": err}
+                else:
+                    gate.on_placed()
+                    reply = (
+                        f"Order placed ({result['order_id']}) from {result.get('restaurant_name')}. "
+                        f"₹{result['total']} total, about {result['eta_minutes']} min."
+                    )
+                    yield {"type": "order_placed", "order": result}
+                    yield {"type": "cart_update", "cart": {"items": [], "item_count": 0, "total": 0, "eta_minutes": 0}}
 
-                cards = _extract_cards(tc.name, raw_result)
-                if cards:
-                    yield {"type": "cards", "source_tool": tc.name, "cards": cards}
+                _mark_ttft()
+                yield {"type": "gate", "gate_state": gate.to_dict()}
+                yield {"type": "text", "delta": reply}
+                yield {
+                    "type": "done",
+                    "reply": reply,
+                    "gate_state": gate.to_dict(),
+                    "tool_calls": tool_call_count,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "model": "confirm-gate",
+                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                    "timings": _finalize_timings(),
+                }
+                return
 
-                if tc.name in ("add_to_cart", "view_cart") and "error" not in raw_result:
-                    yield {"type": "cart_update", "cart": raw_result}
+            pooled_http = _get_pooled_http_client()
 
-                if tc.name == "preview_order" and "error" not in raw_result:
-                    gate.user_id = user["id"]
-                    gate.on_preview(raw_result)
-                    yield {"type": "preview", "preview": raw_result}
-                    yield {"type": "gate", "gate_state": gate.to_dict()}
+            t_list = time.perf_counter()
+            all_tools = await client.list_tools()
+            timings["list_tools_ms"] = round((time.perf_counter() - t_list) * 1000.0, 2)
+            model_tools = [t for t in all_tools if t.get("name") not in STRIPPED_MODEL_TOOLS]
+
+            system_prompt = build_system_prompt(user)
+            convo: list[dict[str, Any]] = []
+            for h in (history or [])[-MAX_HISTORY_MESSAGES:]:
+                role = h.get("role")
+                content = str(h.get("content") or "").strip()
+                if role in ("user", "assistant") and content:
+                    convo.append({"role": role, "content": content[:MAX_HISTORY_CHARS]})
+            user_text = message.strip() if message.strip() else "I want to change the order."
+            convo.append({"role": "user", "content": user_text})
+
+            final_reply = ""
+            streamed_any_text = False
+            used_model_name = self.model.name
+
+            for _step in range(MAX_TOOL_CALLS_PER_TURN + 1):
+                t_model = time.perf_counter()
+                resp = None
+                step_text_emitted = False
+
+                async for ev in self.model.generate_stream(
+                    system_prompt=system_prompt,
+                    messages=convo,
+                    tools=model_tools,
+                    http_client=pooled_http,
+                ):
+                    if ev.kind == "text_delta" and ev.delta:
+                        _mark_ttft()
+                        step_text_emitted = True
+                        streamed_any_text = True
+                        yield {"type": "text", "delta": ev.delta}
+                    elif ev.kind == "response":
+                        resp = ev.response
+
+                timings["model_calls_ms"].append(round((time.perf_counter() - t_model) * 1000.0, 2))
+                if resp is None:
+                    final_reply = "Model returned an empty response. Please try again."
+                    break
+
+                used_model_name = resp.model_name
+                total_in += resp.input_tokens
+                total_out += resp.output_tokens
+
+                if not resp.tool_calls:
+                    final_reply = resp.text.strip() or "Tell me what you'd like to order."
+                    if not step_text_emitted and final_reply:
+                        _mark_ttft()
+                        streamed_any_text = True
+                        yield {"type": "text", "delta": final_reply}
+                    break
 
                 convo.append(
                     {
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "name": tc.name,
-                        "content": trimmed,
+                        "role": "assistant",
+                        "content": resp.text,
+                        "tool_calls": [
+                            {
+                                "id": tc.id,
+                                "name": tc.name,
+                                "arguments": tc.arguments,
+                                **({"raw_part": tc.raw_part} if tc.raw_part else {}),
+                            }
+                            for tc in resp.tool_calls
+                        ],
                     }
                 )
-            else:
-                continue
-            break
 
-        if not final_reply:
-            final_reply = "I reached the tool-call limit for this turn. Tell me what dish or limit to try next."
+                # Separate allowed calls (checking stripped place_order and tool cap first)
+                runnable: list[Any] = []
+                hit_cap = False
+                for tc in resp.tool_calls:
+                    if tc.name in STRIPPED_MODEL_TOOLS:
+                        blocked = {
+                            "error": {
+                                "code": "TOOL_FORBIDDEN_FOR_MODEL",
+                                "message": "place_order is owned by server confirmation code, not the model.",
+                                "rule": "human_confirmation_gate",
+                                "next_step": "Call preview_order and ask the user to confirm.",
+                            }
+                        }
+                        convo.append(
+                            {"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": blocked}
+                        )
+                        yield {
+                            "type": "tool_result",
+                            "name": tc.name,
+                            "summary": "blocked: only human confirmation can place an order",
+                            "result": blocked,
+                        }
+                        continue
+                    if tool_call_count >= MAX_TOOL_CALLS_PER_TURN:
+                        final_reply = resp.text.strip() or "Stopped after 6 tool calls. Tell me what to adjust."
+                        hit_cap = True
+                        break
+                    tool_call_count += 1
+                    runnable.append(tc)
 
-        yield {"type": "gate", "gate_state": gate.to_dict()}
-        yield {"type": "text", "delta": final_reply}
-        yield {
-            "type": "done",
-            "reply": final_reply,
-            "gate_state": gate.to_dict(),
-            "tool_calls": tool_call_count,
-            "input_tokens": total_in,
-            "output_tokens": total_out,
-            "model": used_model_name,
-            "latency_ms": int((time.perf_counter() - started) * 1000),
-        }
+                if hit_cap and not runnable:
+                    break
+
+                # Announce tool progress immediately
+                for tc in runnable:
+                    yield {
+                        "type": "tool_call",
+                        "name": tc.name,
+                        "summary": _summarize_tool_call(tc.name, tc.arguments),
+                        "arguments": tc.arguments,
+                    }
+
+                # Execute concurrently ONLY when every call is in the explicit READ_ONLY_TOOLS allow-list.
+                can_parallel = len(runnable) > 1 and all(tc.name in READ_ONLY_TOOLS for tc in runnable)
+                if can_parallel:
+                    timings["parallel_batches"] += 1
+                    outcomes = await asyncio.gather(
+                        *[_safe_call_tool(client, tc.name, tc.arguments) for tc in runnable]
+                    )
+                else:
+                    outcomes = []
+                    for tc in runnable:
+                        outcomes.append(await _safe_call_tool(client, tc.name, tc.arguments))
+
+                # Preserve exact tool result ordering
+                for tc, (raw_result, call_ms) in zip(runnable, outcomes):
+                    timings["tool_calls_ms"].append({"name": tc.name, "ms": call_ms})
+                    trimmed = trim_tool_result_for_model(tc.name, raw_result)
+                    yield {
+                        "type": "tool_result",
+                        "name": tc.name,
+                        "summary": _summarize_tool_result(tc.name, raw_result),
+                        "result": trimmed,
+                    }
+
+                    cards = _extract_cards(tc.name, raw_result)
+                    if cards:
+                        yield {"type": "cards", "source_tool": tc.name, "cards": cards}
+
+                    if tc.name in ("add_to_cart", "view_cart") and "error" not in raw_result:
+                        yield {"type": "cart_update", "cart": raw_result}
+
+                    if tc.name == "preview_order" and "error" not in raw_result:
+                        gate.user_id = user["id"]
+                        gate.on_preview(raw_result)
+                        yield {"type": "preview", "preview": raw_result}
+                        yield {"type": "gate", "gate_state": gate.to_dict()}
+
+                    if tc.name == "quick_order_preview" and "error" not in raw_result:
+                        if raw_result.get("cart"):
+                            yield {"type": "cart_update", "cart": raw_result["cart"]}
+                        prv = raw_result.get("preview")
+                        if prv:
+                            gate.user_id = user["id"]
+                            gate.on_preview(prv)
+                            yield {"type": "preview", "preview": prv}
+                            yield {"type": "gate", "gate_state": gate.to_dict()}
+
+                    convo.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "name": tc.name,
+                            "content": trimmed,
+                        }
+                    )
+
+                if hit_cap:
+                    break
+
+            if not final_reply:
+                final_reply = "I reached the tool-call limit for this turn. Tell me what dish or limit to try next."
+
+            if not streamed_any_text:
+                _mark_ttft()
+                yield {"type": "text", "delta": final_reply}
+
+            yield {"type": "gate", "gate_state": gate.to_dict()}
+            yield {
+                "type": "done",
+                "reply": final_reply,
+                "gate_state": gate.to_dict(),
+                "tool_calls": tool_call_count,
+                "input_tokens": total_in,
+                "output_tokens": total_out,
+                "model": used_model_name,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "timings": _finalize_timings(),
+            }
 
     async def run_turn(self, **kwargs: Any) -> dict[str, Any]:
         events: list[dict[str, Any]] = []

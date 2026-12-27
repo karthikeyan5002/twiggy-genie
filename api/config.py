@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_publishable_key: str = ""
 
+    llm_provider: str = ""
+    openai_api_key: str = ""
+    openai_model: str = "gpt-6-luna"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
     groq_api_key: str = ""

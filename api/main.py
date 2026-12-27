@@ -448,7 +448,11 @@ async def api_chat(
     body: ChatRequest,
     authorization: str | None = Header(default=None),
 ) -> StreamingResponse:
+    import time
+
+    req_started = time.perf_counter()
     user = resolve_bearer_token(authorization)
+    auth_ms = round((time.perf_counter() - req_started) * 1000.0, 2)
     raw_token = authorization.strip() if authorization else ""
     if raw_token.lower().startswith("bearer "):
         raw_token = raw_token[7:].strip()
@@ -467,6 +471,7 @@ async def api_chat(
             action=body.action,
             history=body.history,
             gate_state=body.gate_state,
+            auth_ms=auth_ms,
         ):
             event_name = evt.get("type", "message")
             yield f"event: {event_name}\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n"
