@@ -10,6 +10,14 @@ from mcp.client.streamable_http import create_mcp_http_client, streamable_http_c
 
 from api.config import get_settings
 
+# Cache static MCP tool schemas per URL (5 min TTL) to avoid redundant tools/list round-trips.
+_TOOLS_CACHE_TTL_SECONDS = 300.0
+_tools_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+def clear_tools_cache() -> None:
+    _tools_cache.clear()
+
 
 class GenieMCPClient:
     """Thin client calling the backend's /mcp endpoint with the user's own bearer token.
@@ -63,8 +71,12 @@ class GenieMCPClient:
             await stack.aclose()
 
     async def _list_tools_with_session(self, session: ClientSession) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        cached = _tools_cache.get(self.mcp_url)
+        if cached and (now - cached[0]) < _TOOLS_CACHE_TTL_SECONDS:
+            return cached[1]
         result = await session.list_tools()
-        return [
+        tools = [
             {
                 "name": t.name,
                 "description": t.description or "",
@@ -76,6 +88,8 @@ class GenieMCPClient:
             }
             for t in result.tools
         ]
+        _tools_cache[self.mcp_url] = (now, tools)
+        return tools
 
     async def list_tools(self) -> list[dict[str, Any]]:
         if self._session is not None:

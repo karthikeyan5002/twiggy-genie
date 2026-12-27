@@ -411,7 +411,11 @@ class GeminiAdapter(ModelAdapter):
         body: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 500},
+            "generationConfig": {
+                "temperature": 0.2,
+                "maxOutputTokens": 256,
+                "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+            },
         }
         if tools:
             body["tools"] = [

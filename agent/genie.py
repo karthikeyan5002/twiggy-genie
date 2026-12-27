@@ -64,6 +64,129 @@ def _deterministic_fast_reply(message: str, gate: ConfirmGateState) -> str | Non
     return None
 
 
+def _synthesize_direct_reply(name: str, result: dict[str, Any]) -> str | None:
+    """Format verified happy-path tool outputs directly in code, eliminating the 2nd LLM round trip."""
+    if "error" in result:
+        return None
+    if name == "quick_order_preview":
+        prv = result.get("preview") or {}
+        items = prv.get("items") or []
+        if not items:
+            return None
+        item_desc = ", ".join(f"{it['quantity']}x {it['name']}" for it in items)
+        rest = prv.get("restaurant_name") or "the restaurant"
+        total = prv.get("total", 0)
+        eta = prv.get("eta_minutes", 0)
+        notes: list[str] = []
+        if prv.get("requires_high_value_ack"):
+            notes.append("This exceeds ₹2,000, so confirm twice to place it.")
+        if prv.get("over_budget"):
+            notes.append("This is above your saved budget.")
+        extra = (" " + " ".join(notes)) if notes else ""
+        return f"{item_desc} from {rest}, ₹{total} total (no fees or tax), about {eta} min at 30 km/h.{extra} Confirm to order?"
+    if name == "preview_order":
+        items = result.get("items") or []
+        if not items:
+            return None
+        item_desc = ", ".join(f"{it['quantity']}x {it['name']}" for it in items)
+        rest = result.get("restaurant_name") or "the restaurant"
+        total = result.get("total", 0)
+        eta = result.get("eta_minutes", 0)
+        hv = " This exceeds ₹2,000, so confirm twice to place it." if result.get("requires_high_value_ack") else ""
+        if result.get("over_budget"):
+            hv += " This is above your saved budget."
+        return f"{item_desc} from {rest}, ₹{total} total (no fees or tax), about {eta} min at 30 km/h.{hv} Confirm to order?"
+    if name == "recommend":
+        recs = result.get("recommendations") or []
+        if not recs:
+            return result.get("notice") or "No safe open dishes matched your profile right now."
+        lines = [
+            f"- {r.get('dish_name')} ({r.get('restaurant_name')}): {r.get('badge', 'suggestion')}, ₹{r.get('price')}, ~{r.get('eta_minutes')} min — {r.get('reason')}"
+            for r in recs[:5]
+        ]
+        return "\n".join(lines)
+    if name == "search_nearby_places":
+        places = result.get("places") or []
+        if not places:
+            return result.get("warning") or "No nearby places found for this area."
+        lines = []
+        for p in places[:6]:
+            cuisine = f"{p['cuisine']}, " if p.get("cuisine") else ""
+            lines.append(f"- {p.get('name')} ({p.get('label')}): {cuisine}{p.get('distance_km')} km")
+        warn = f"\n{result['warning']}" if result.get("warning") else ""
+        return "\n".join(lines) + warn
+    return None
+
+
+def _extract_direct_order_args(message: str, user: dict[str, Any], gate: ConfirmGateState) -> dict[str, Any] | None:
+    """Match unambiguous single-intent order requests for zero-LLM quick_order_preview execution.
+
+    Still executes through MCP -> api/domain/orders.py:quick_order_preview, preserving
+    every diet, allergen, is_open, quantity, cart-hash, and human-confirmation rule.
+    """
+    if gate.status == "previewed":
+        return None
+    text = (message or "").strip().lower()
+    if not text or "?" in text or len(text) > 120:
+        return None
+    # Never bypass LLM for nuanced/risky/multi-clause phrasing
+    risky_words = (
+        "allergic", "allergy", "without", "instead", "swap", "change", "cancel",
+        "recommend", "suggest", "nearby", "real places", "how ", "what ", "why ",
+        "when ", "where ", "from ", "prawn", "egg fried rice", "less spicy", "milder",
+        "or ", "maybe",
+    )
+    if any(w in text for w in risky_words):
+        return None
+
+    args: dict[str, Any] = {"quantity": 1}
+    has_constraint = False
+
+    price_m = re.search(r"(?:under|below|max|₹|rs\.?)\s*(\d{2,5})", text)
+    if price_m:
+        args["max_price"] = int(price_m.group(1))
+        has_constraint = True
+    eta_m = re.search(r"(?:in|within|under)\s*(\d{1,3})\s*(?:min|mins|minutes)", text)
+    if eta_m:
+        args["max_eta"] = int(eta_m.group(1))
+        has_constraint = True
+    if re.search(r"\bspicy\b", text):
+        args["min_spice"] = 3
+        has_constraint = True
+    elif re.search(r"\b(?:mild|light)\b", text):
+        args["max_spice"] = 2
+        has_constraint = True
+    if re.search(r"\b(?:veg|vegetarian)\b", text) and "non" not in text:
+        args["veg_only"] = True
+        has_constraint = True
+    if "for two" in text:
+        args["quantity"] = 2
+        has_constraint = True
+    else:
+        qty_m = re.search(r"\b(?:order|get|want)\s+(\d{1,2})\b", text)
+        if qty_m:
+            args["quantity"] = int(qty_m.group(1))
+            has_constraint = True
+
+    for kw in (
+        "chicken biryani", "paneer biryani", "veg biryani", "biryani",
+        "masala dosa", "mysore masala dosa", "dosa", "kadai paneer",
+        "paneer", "gulab jamun", "dessert", "noodles", "momos", "fried rice",
+    ):
+        if kw in text:
+            args["query"] = kw
+            has_constraint = True
+            break
+
+    # Require either an explicit order cue OR a dish keyword + numeric constraint
+    explicit_order_cue = bool(re.search(r"\b(?:order|place|something spicy|find me)\b", text))
+    if not has_constraint or (not explicit_order_cue and "query" not in args):
+        return None
+    if user.get("allergens") and "peanut" in text and "no peanut" not in text:
+        return None
+    return args
+
+
 def _summarize_tool_call(name: str, args: dict[str, Any]) -> str:
     if name == "quick_order_preview":
         parts = []
@@ -513,6 +636,53 @@ class GenieAgent:
                 }
                 return
 
+            # 3b. Direct zero-LLM path for unambiguous single-intent order requests
+            # (still runs strictly through MCP -> api/domain rules and stops at preview).
+            if decision == "pass_to_model" and not action and self.model.name not in ("fake-model", "local-planner"):
+                direct_args = _extract_direct_order_args(message, user, gate)
+                if direct_args is not None:
+                    yield {
+                        "type": "tool_call",
+                        "name": "quick_order_preview",
+                        "summary": _summarize_tool_call("quick_order_preview", direct_args),
+                        "arguments": direct_args,
+                    }
+                    tool_call_count += 1
+                    raw_res, call_ms = await _safe_call_tool(client, "quick_order_preview", direct_args)
+                    timings["tool_calls_ms"].append({"name": "quick_order_preview", "ms": call_ms})
+                    trimmed = trim_tool_result_for_model("quick_order_preview", raw_res)
+                    yield {
+                        "type": "tool_result",
+                        "name": "quick_order_preview",
+                        "summary": _summarize_tool_result("quick_order_preview", raw_res),
+                        "result": trimmed,
+                    }
+                    direct_reply = _synthesize_direct_reply("quick_order_preview", raw_res)
+                    if direct_reply is not None:
+                        if raw_res.get("cart"):
+                            yield {"type": "cart_update", "cart": raw_res["cart"]}
+                        prv = raw_res.get("preview")
+                        if prv:
+                            gate.user_id = user["id"]
+                            gate.on_preview(prv)
+                            yield {"type": "preview", "preview": prv}
+                            yield {"type": "gate", "gate_state": gate.to_dict()}
+                        _mark_ttft()
+                        yield {"type": "text", "delta": direct_reply}
+                        yield {
+                            "type": "done",
+                            "reply": direct_reply,
+                            "gate_state": gate.to_dict(),
+                            "tool_calls": tool_call_count,
+                            "input_tokens": 0,
+                            "output_tokens": 0,
+                            "model": "direct-mcp",
+                            "latency_ms": int((time.perf_counter() - started) * 1000),
+                            "timings": _finalize_timings(),
+                        }
+                        return
+                    # If direct quick_order_preview returned an error, fall through to the LLM with zero lost safety!
+
             pooled_http = _get_pooled_http_client()
 
             t_list = time.perf_counter()
@@ -685,6 +855,18 @@ class GenieAgent:
 
                 if hit_cap:
                     break
+
+                # Eliminate the 2nd LLM synthesis round trip for single happy-path tool calls
+                # where the verified payload already contains everything the user needs.
+                if (
+                    self.model.name != "fake-model"
+                    and len(runnable) == 1
+                    and "error" not in outcomes[0][0]
+                ):
+                    synthesized = _synthesize_direct_reply(runnable[0].name, outcomes[0][0])
+                    if synthesized is not None:
+                        final_reply = synthesized
+                        break
 
             if not final_reply:
                 final_reply = "I reached the tool-call limit for this turn. Tell me what dish or limit to try next."
