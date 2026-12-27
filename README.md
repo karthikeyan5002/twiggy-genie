@@ -2,6 +2,10 @@
 
 Food ordering over MCP where **the model picks and talks, and server code decides what is allowed**.
 
+- **Frontend:** https://twiggy-genie-six-murex.vercel.app
+- **Backend API:** https://twiggy-genie-api-wine.vercel.app (`/health`, `/api/meta`, `/docs`)
+- **MCP Endpoint (Streamable HTTP):** `https://twiggy-genie-api-wine.vercel.app/mcp/`
+
 Diet rules (`veg`, `jain`, `eggetarian`, `nonveg`), allergen blocking (including synonyms and untracked allergens), restaurant availability (`is_open`), single-restaurant carts, and order confirmation live only in `api/domain/`. The FastAPI REST routes and the official MCP Python SDK server (`mcp==2.4.0`, Streamable HTTP at `/mcp/`) are thin wrappers over those domain functions. Genie itself calls backend tools through an MCP client with the user's own bearer token, so it gets no shortcut an external client lacks.
 
 ## Features
@@ -15,7 +19,7 @@ Diet rules (`veg`, `jain`, `eggetarian`, `nonveg`), allergen blocking (including
 - **Two-layer confirmation gate (`api/domain/orders.py`, `agent/confirm_gate.py`)**
   - `preview_order` creates a single-use `confirmation_id` valid for 10 minutes bound to `user_id` and `cart_hash`.
   - `place_order` consumes it in one atomic SQL `UPDATE` checking ownership, unused state, expiry, and `cart_hash`.
-  - Inside Genie, `place_order` is stripped from model-visible tools; server code calls it only after an explicit `yes` or clicking **Confirm**. Totals above `₹2,000` require **two** distinct confirmations (`high_value_ack=true`).
+  - Inside Genie, `place_order` is stripped from model-visible tools; server code calls it only after an explicit `yes` or clicking **Confirm**. Client-held preview gate state is HMAC-signed and bound to `user_id` + server-only `TOKEN_PEPPER` (including manual order previews). Totals above `₹2,000` require **two** distinct confirmations (`high_value_ack=true`).
 - **Untrusted text defense**
   - Restaurant `description` fields are stored during seeding only and are never selected or returned by any REST route, MCP tool, or prompt.
   - OpenStreetMap names/tags are sanitized (control characters stripped, lengths clamped) and treated strictly as data.
@@ -137,6 +141,11 @@ curl -s -X POST http://localhost:8000/api/eval/token \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":400}'
 ```
 
+Returns strictly:
+```json
+{ "token": "<generated-token>" }
+```
+
 Search safe dishes:
 ```bash
 curl -s "http://localhost:8000/api/search?q=dosa&max_price=300&max_eta=30" \
@@ -173,12 +182,16 @@ curl -s "http://localhost:8000/api/places/nearby?radius_m=2000&limit=12" \
 - **ETA:** `prep_minutes + ceil((distance_km / 30.0) * 60)` from the user's coordinates or city centre default.
 - **Pricing:** Sum of dish prices. No delivery fee or tax.
 - **Open/closed:** `is_open` is authoritative; `open_hours` is display-only (and advisory for recommendation scoring) so clocks cannot break evals.
-- **Order lifecycle:** Computed purely from `placed_at`, `cancelled_at`, and `SIM_SPEED` (`1` = real time) so tracking survives restarts. Cancellation closes once status reaches `PREPARING`.
+- **Order lifecycle:** Computed purely from `placed_at`, `cancelled_at`, and `SIM_SPEED` (`1` = real time) so tracking survives restarts: `PLACED` (0–2 min) → `ACCEPTED` (2–5 min) → `PREPARING` (5–18 min) → `OUT_FOR_DELIVERY` (18–35 min) → `DELIVERED` (≥ 35 min). Cancellation is permitted only while `PLACED` or `ACCEPTED`. Orders in the UI refresh every `10s` via authenticated polling (`GET /api/orders/{order_id}`); the legacy `/api/orders/{order_id}/stream` endpoint has been removed.
 - **LLM adapters:** Uses `GeminiAdapter` (`x-goog-api-key` header, preserves Gemini 3.x `thoughtSignature`), falls back to `GroqAdapter`, then to an honest `local-planner` running through the same MCP tool loop when no API key is configured.
 
 ## Verification, evals & real bugs fixed
 
-- **Automated tests (`uv run pytest`):** `108/108` passed (data layer, auth hardening/logout/TTL/rate-limits/coords, OSM caching & fallback, explainable recommendations & `"popular"` gate, domain rules & concurrent double-place atomicity, API isolation, live MCP `2.4.0` client, agent `FakeModel` + chat cards + tool-error recovery, and red-team attacks).
+- **Automated tests (`uv run pytest`):** `116/116` passed (data layer, auth hardening/logout/TTL/rate-limits/coords, token-only `/api/eval/token` contract, removed `/api/orders/{id}/stream` `404`, `ACCEPTED` order lifecycle, HMAC-signed gate state, OSM caching & fallback, explainable recommendations & `"popular"` gate, domain rules & concurrent double-place atomicity, API isolation, live MCP `2.4.0` client, agent `FakeModel` + chat cards + tool-error recovery, and red-team attacks).
+- **Production MCP Inspector CLI check (`https://twiggy-genie-api-wine.vercel.app/mcp/`):**
+  - `tools/list`: **PASS** — all 10 tools exposed (`track_order` and `cancel_order` report `ACCEPTED`).
+  - `tools/call` (`view_cart`, read-only): **PASS** — `isError: false`, isolated empty cart for eval user.
+  - Endpoints verified: `GET /health` (`200`, `postgres`, `120` restaurants, `3,000` dishes), `GET /api/meta` (`200`), `POST /api/eval/token` (`200`, exact keys `{"token"}`), `GET /api/orders/{id}/stream` (`404`), unauthenticated `POST /mcp/` (`401`), `GET /login` (`200`), unauthenticated `GET /app` (`307 -> /login`).
 - **Live LLM eval ([evals/results.md](evals/results.md)):**
   - Model: `gemini:gemini-3.5-flash-lite` (real `MCPServer` schemas, `4.5s`/request free-tier throttle)
   - Task success: **`30/30` (`100.0%`)**
@@ -193,10 +206,11 @@ curl -s "http://localhost:8000/api/places/nearby?radius_m=2000&limit=12" \
   3. **DB test pinning & MCP `2.4.0`:** `api/db.py` previously dropped an injected test DB override when `get_settings()` returned a cached dev URL (fixed with `_pinned_override`). Also handled `mcp==2.4.0` single-use `session_manager.run()` (`DynamicMCPMount`) and snake_case `Tool.input_schema`.
   4. **Gemini `3.x` compatibility:** Switched default model from deprecated `gemini-2.5-flash` to `gemini-3.5-flash-lite`, preserved `thoughtSignature` (`raw_part`) across multi-turn function calls, and moved the API key into the `x-goog-api-key` header so it never appears in server logs.
 
-## Deploy (Supabase + Render + Vercel)
+## Deploy (Supabase + Vercel / Render)
 
-- **Database & Auth (Supabase):** Apply migrations from `supabase/migrations/` (or seed a Postgres instance via `api/seed.py`). Configure `DATABASE_URL` with the server-only `twiggy_api` role.
-- **Backend (Render):** Deploy the repository root using [Dockerfile](Dockerfile). Set `DATABASE_URL`, `TOKEN_PEPPER`, `CORS_ORIGINS` (your Vercel URL), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and optionally `GEMINI_API_KEY` / `GROQ_API_KEY`. Ping `/health` every 10 minutes with a free uptime monitor to avoid cold starts.
+- **Database & Auth (Supabase):** Apply migrations from `supabase/migrations/` (or seed a Postgres instance via `api/seed.py`). Configure `DATABASE_URL` with the server-only `twiggy_api` role. Prepared statements are disabled automatically for serverless Supabase pooler connections (`api/db.py`).
+- **Backend (Vercel):** Deploys via `main.py` and `vercel.json`. Set `DATABASE_URL`, `TOKEN_PEPPER`, `CORS_ORIGINS` (your Vercel frontend URL), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and optionally `GEMINI_API_KEY` / `GROQ_API_KEY`.
+- **Backend (Render alternative):** Deploy the repository root using [Dockerfile](Dockerfile) with the same env vars and ping `/health` every 10 minutes to avoid cold starts.
 - **Web (Vercel):** Import `web/` as the root directory and set `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SUPABASE_URL`, and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
 
 ## Known gaps
