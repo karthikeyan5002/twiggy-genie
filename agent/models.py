@@ -332,7 +332,21 @@ class OpenAIAdapter(ModelAdapter):
         )
 
 
-def _convert_schema_for_gemini(schema: dict[str, Any]) -> dict[str, Any]:
+_COMPACT_GEMINI_TOOL_DESCS: dict[str, str] = {
+    "search_restaurants": "Search safe open dishes/restaurants (user diet & allergens enforced).",
+    "get_menu": "Get a restaurant's menu annotated with diet/allergen safety.",
+    "add_to_cart": "Add a dish_id (qty 1-50) to cart; enforces rules.",
+    "view_cart": "View current cart, total, ETA, budget, and >2000 flag.",
+    "preview_order": "Validate cart & create 10-min confirmation_id. Does not place order.",
+    "quick_order_preview": "One-step search+add+preview for a specific order request. Does not place order.",
+    "track_order": "Track an order by order_id.",
+    "cancel_order": "Cancel order_id if PLACED or ACCEPTED.",
+    "recommend": "Recommend safe dishes with badge (popular/suggestion) and reason.",
+    "search_nearby_places": "Find nearby OSM (discover only) and demo (orderable) places.",
+}
+
+
+def _convert_schema_for_gemini(schema: dict[str, Any], *, compact: bool = True) -> dict[str, Any]:
     if not isinstance(schema, dict):
         return {"type": "OBJECT", "properties": {}}
     props = {}
@@ -350,7 +364,7 @@ def _convert_schema_for_gemini(schema: dict[str, Any]) -> dict[str, Any]:
             "object": "OBJECT",
         }.get(str(t).lower(), "STRING")
         prop: dict[str, Any] = {"type": g_type}
-        if val.get("description"):
+        if not compact and val.get("description"):
             prop["description"] = val["description"]
         props[key] = prop
     required = [r for r in (schema.get("required") or []) if r in props]
@@ -358,6 +372,21 @@ def _convert_schema_for_gemini(schema: dict[str, Any]) -> dict[str, Any]:
     if required:
         out["required"] = required
     return out
+
+
+def _convert_tools_for_gemini(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    decls: list[dict[str, Any]] = []
+    for t in tools:
+        name = t["name"]
+        desc = _COMPACT_GEMINI_TOOL_DESCS.get(name) or (t.get("description") or "").split(".")[0].strip()
+        decls.append(
+            {
+                "name": name,
+                "description": desc,
+                "parameters": _convert_schema_for_gemini(t.get("parameters") or {}, compact=True),
+            }
+        )
+    return decls
 
 
 class GeminiAdapter(ModelAdapter):
@@ -412,24 +441,13 @@ class GeminiAdapter(ModelAdapter):
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
             "generationConfig": {
-                "temperature": 0.2,
-                "maxOutputTokens": 256,
+                "temperature": 0.1,
+                "maxOutputTokens": 160,
                 "thinkingConfig": {"thinkingLevel": "MINIMAL"},
             },
         }
         if tools:
-            body["tools"] = [
-                {
-                    "functionDeclarations": [
-                        {
-                            "name": t["name"],
-                            "description": t.get("description", ""),
-                            "parameters": _convert_schema_for_gemini(t.get("parameters") or {}),
-                        }
-                        for t in tools
-                    ]
-                }
-            ]
+            body["tools"] = [{"functionDeclarations": _convert_tools_for_gemini(tools)}]
         return body
 
     async def generate(

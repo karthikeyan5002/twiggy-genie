@@ -44,7 +44,8 @@ class RealSchemaInProcessMCPClient:
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         self.calls.append((name, arguments or {}))
-        if self.fail_tool and name == self.fail_tool:
+        search_outage = self.fail_tool == "search_restaurants" and name == "quick_order_preview"
+        if self.fail_tool and (name == self.fail_tool or search_outage):
             return {
                 "error": {
                     "code": "SERVICE_UNAVAILABLE",

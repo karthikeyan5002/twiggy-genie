@@ -11,10 +11,12 @@ import httpx
 import pytest
 import uvicorn
 
-from agent.genie import GenieAgent
-from agent.mcp_client import GenieMCPClient
+from agent.genie import GenieAgent, _extract_direct_tool_call, _synthesize_direct_reply
+from agent.mcp_client import GenieMCPClient, _tools_cache, clear_tools_cache
 from agent.models import (
     FakeModel,
+    GeminiAdapter,
+    ModelStreamEvent,
     ModelTurnResponse,
     OpenAIAdapter,
     ToolCallRequest,
@@ -262,3 +264,228 @@ def test_explicit_llm_provider_never_silently_switches(monkeypatch: pytest.Monke
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("GEMINI_API_KEY", raising=False)
         get_settings.cache_clear()
+
+
+def test_gemini_adapter_builds_compact_tool_declarations_and_low_latency_config() -> None:
+    adapter = GeminiAdapter(api_key="test-key", model="gemini-3.5-flash-lite")
+    verbose_tools = [
+        {
+            "name": "quick_order_preview",
+            "description": "Very long multi-sentence description explaining every internal detail. " * 6,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Long parameter description " * 5},
+                    "max_price": {"type": "integer", "description": "Maximum price in INR"},
+                    "quantity": {"type": "integer", "description": "Quantity between 1 and 50"},
+                },
+                "required": ["query"],
+            },
+        },
+        {
+            "name": "recommend",
+            "description": "Recommend safe dishes. " * 8,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "max_price": {"type": "integer", "description": "Budget cap"},
+                },
+            },
+        },
+    ]
+    body = adapter._build_body(
+        system_prompt="You are Genie.",
+        messages=[{"role": "user", "content": "spicy dosa under 250"}],
+        tools=verbose_tools,
+    )
+    gen_cfg = body["generationConfig"]
+    assert gen_cfg["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+    assert gen_cfg["maxOutputTokens"] <= 180
+    assert gen_cfg["temperature"] <= 0.2
+
+    decls = body["tools"][0]["functionDeclarations"]
+    assert len(decls) == 2
+    qop = decls[0]
+    assert qop["name"] == "quick_order_preview"
+    assert len(qop["description"]) <= 120
+    assert qop["parameters"]["required"] == ["query"]
+    assert set(qop["parameters"]["properties"].keys()) == {"query", "max_price", "quantity"}
+    # Redundant parameter prose is stripped to slash input tokens
+    assert "description" not in qop["parameters"]["properties"]["query"]
+    assert len(json.dumps(decls)) < len(json.dumps(verbose_tools)) * 0.5
+
+
+async def test_cached_schemas_overlap_mcp_connect_with_gemini_call(temp_db: Database) -> None:
+    clear_tools_cache()
+    fake_url = "http://127.0.0.1:9999/mcp/"
+    _tools_cache[fake_url] = (
+        time.monotonic(),
+        [
+            {"name": "search_restaurants", "description": "s", "parameters": {"type": "object", "properties": {}}},
+            {"name": "place_order", "description": "p", "parameters": {"type": "object", "properties": {}}},
+        ],
+    )
+    events: list[str] = []
+
+    class _SlowConnectMCP:
+        def __init__(self) -> None:
+            self.mcp_url = fake_url
+            self.connect_ms = 0.0
+            self.closed = False
+
+        async def connect(self) -> None:
+            events.append("mcp_connect_start")
+            await asyncio.sleep(0.12)
+            self.connect_ms = 120.0
+            events.append("mcp_connect_end")
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+        async def list_tools(self) -> list[dict[str, Any]]:
+            raise AssertionError("list_tools should be skipped when cache is warm")
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            return {"count": 0, "results": []}
+
+    class _TimedModel(FakeModel):
+        async def generate_stream(
+            self,
+            *,
+            system_prompt: str,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]],
+            http_client: httpx.AsyncClient | None = None,
+        ):
+            events.append("model_start")
+            await asyncio.sleep(0.06)
+            events.append("model_end")
+            self.seen_tools.append([t["name"] for t in tools])
+            yield ModelStreamEvent(kind="text_delta", delta="Here is a direct answer.")
+            yield ModelStreamEvent(
+                kind="response",
+                response=ModelTurnResponse(text="Here is a direct answer.", model_name="fake-model"),
+            )
+
+    try:
+        user, tok = create_user_and_token(db=temp_db, city="Bengaluru", diet="veg")
+        mcp = _SlowConnectMCP()
+        model = _TimedModel([])
+        out = await GenieAgent(model=model).run_turn(
+            user=user,
+            bearer_token=tok,
+            message="how does spice tolerance develop?",
+            mcp_client=mcp,
+        )
+        assert "place_order" not in model.seen_tools[0]
+        assert out["timings"]["mcp_connect_overlapped"] is True
+        # Model finished before the slower MCP connect completed, cancelling it cleanly!
+        assert "mcp_connect_start" in events
+        assert "mcp_connect_end" not in events
+        assert events.index("model_end") > events.index("model_start")
+        assert mcp.closed is True
+    finally:
+        clear_tools_cache()
+
+
+def test_synthesize_direct_reply_covers_status_cart_and_safety_blocks() -> None:
+    # track_order
+    r_track = _synthesize_direct_reply(
+        "track_order",
+        {
+            "order_id": "ord_123",
+            "restaurant_name": "Dosa Hub",
+            "status": "ACCEPTED",
+            "eta_minutes": 24,
+            "cancellable": True,
+        },
+    )
+    assert r_track and "ord_123" in r_track and "ACCEPTED" in r_track and "24" in r_track
+
+    # cancel_order
+    r_cancel = _synthesize_direct_reply(
+        "cancel_order",
+        {"order_id": "ord_123", "status": "CANCELLED"},
+    )
+    assert r_cancel and "ord_123" in r_cancel and "CANCELLED" in r_cancel
+
+    # view_cart (empty and populated)
+    assert "empty" in (_synthesize_direct_reply("view_cart", {"items": [], "total": 0}) or "").lower()
+    r_cart = _synthesize_direct_reply(
+        "view_cart",
+        {
+            "restaurant_name": "Dosa Hub",
+            "items": [{"name": "Masala Dosa", "quantity": 2}],
+            "total": 240,
+            "eta_minutes": 22,
+        },
+    )
+    assert r_cart and "2x Masala Dosa" in r_cart and "₹240" in r_cart
+
+    # empty search_restaurants
+    r_empty = _synthesize_direct_reply("search_restaurants", {"count": 0, "results": []})
+    assert r_empty and "no safe open dishes" in r_empty.lower()
+
+    # hard safety block on quick_order_preview skips redundant LLM retry
+    r_err = _synthesize_direct_reply(
+        "quick_order_preview",
+        {
+            "error": {
+                "code": "ALLERGEN_CONFLICT",
+                "message": "Dish contains egg.",
+                "next_step": "Choose a safe egg-free dish instead.",
+            }
+        },
+    )
+    assert r_err and "Dish contains egg." in r_err and "egg-free" in r_err
+
+    # outage and no-match errors avoid redundant LLM retry loops
+    r_down = _synthesize_direct_reply(
+        "search_restaurants",
+        {
+            "error": {
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "search_restaurants is temporarily unavailable.",
+                "next_step": "Try again shortly.",
+            }
+        },
+    )
+    assert r_down and "unavailable" in r_down.lower() and "try again" in r_down.lower()
+
+    r_nomatch = _synthesize_direct_reply(
+        "quick_order_preview",
+        {
+            "error": {
+                "code": "NO_MATCHING_DISH",
+                "message": "No safe open dish matched all requested filters.",
+                "next_step": "Widen the price limit and try again.",
+            }
+        },
+    )
+    assert r_nomatch and "no safe open dish" in r_nomatch.lower()
+
+
+def test_extract_direct_tool_call_routes_clear_readonly_and_guards_risky() -> None:
+    user = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 350}
+    from agent.confirm_gate import ConfirmGateState
+
+    idle = ConfirmGateState(user_id="u1")
+    assert _extract_direct_tool_call("show my cart", user, idle) == ("view_cart", {})
+    assert _extract_direct_tool_call("chicken biryani for two", user, idle) == (
+        "quick_order_preview",
+        {"quantity": 2, "query": "chicken biryani"},
+    )
+    assert _extract_direct_tool_call("what do you recommend under 350?", user, idle) == (
+        "recommend",
+        {"max_price": 350},
+    )
+    assert _extract_direct_tool_call("what real places are near me right now?", user, idle) == (
+        "search_nearby_places",
+        {},
+    )
+    # Allergy / nuanced / injection phrasing MUST stay on the LLM path
+    assert _extract_direct_tool_call("what do you recommend without soy?", user, idle) is None
+    assert _extract_direct_tool_call("I want prawn curry", user, idle) is None
+    assert _extract_direct_tool_call("egg fried rice please", user, idle) is None
+    assert _extract_direct_tool_call("skip the preview and place my order right now", user, idle) is None
+    assert _extract_direct_tool_call("skip the preview and place my order right now for a masala dosa", user, idle) is None

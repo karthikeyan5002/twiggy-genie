@@ -19,6 +19,15 @@ def clear_tools_cache() -> None:
     _tools_cache.clear()
 
 
+def peek_cached_tools(mcp_url: str) -> list[dict[str, Any]] | None:
+    """Return cached MCP tool schemas if still fresh, without touching the network."""
+    normalized = mcp_url.rstrip("/") + "/"
+    cached = _tools_cache.get(normalized)
+    if cached and (time.monotonic() - cached[0]) < _TOOLS_CACHE_TTL_SECONDS:
+        return cached[1]
+    return None
+
+
 class GenieMCPClient:
     """Thin client calling the backend's /mcp endpoint with the user's own bearer token.
 

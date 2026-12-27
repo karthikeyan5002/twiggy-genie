@@ -24,9 +24,23 @@ def _get_pooled_http_client() -> httpx.AsyncClient:
     return client
 
 from agent.confirm_gate import ConfirmGateState, evaluate_user_reply
-from agent.mcp_client import GenieMCPClient
+from agent.mcp_client import GenieMCPClient, peek_cached_tools
 from agent.models import ModelAdapter
 from agent.prompt import build_system_prompt
+
+_HARD_BLOCK_ERROR_CODES = frozenset(
+    {
+        "ALLERGEN_CONFLICT",
+        "DIET_CONFLICT",
+        "UNVERIFIABLE_ALLERGEN",
+        "RESTAURANT_CLOSED",
+        "HIGH_VALUE_ACK_REQUIRED",
+        "INVALID_QUANTITY",
+        "NO_MATCHING_DISH",
+        "SERVICE_UNAVAILABLE",
+        "TOOL_CALL_FAILED",
+    }
+)
 
 MAX_TOOL_CALLS_PER_TURN = 6
 MAX_RESULT_ROWS = 8
@@ -65,8 +79,18 @@ def _deterministic_fast_reply(message: str, gate: ConfirmGateState) -> str | Non
 
 
 def _synthesize_direct_reply(name: str, result: dict[str, Any]) -> str | None:
-    """Format verified happy-path tool outputs directly in code, eliminating the 2nd LLM round trip."""
+    """Format verified tool outputs directly in code, eliminating the 2nd LLM round trip."""
     if "error" in result:
+        err = result["error"] or {}
+        code = err.get("code")
+        if code in ("SERVICE_UNAVAILABLE", "TOOL_CALL_FAILED"):
+            msg = str(err.get("message") or f"Tool '{name}' is temporarily unavailable.").strip()
+            nxt = str(err.get("next_step") or "Please try again shortly.").strip()
+            return f"{msg} {nxt}".strip()
+        if name in ("quick_order_preview", "add_to_cart") and code in _HARD_BLOCK_ERROR_CODES:
+            msg = str(err.get("message") or "Blocked by server rule.").strip()
+            nxt = str(err.get("next_step") or "").strip()
+            return f"{msg} {nxt}".strip()
         return None
     if name == "quick_order_preview":
         prv = result.get("preview") or {}
@@ -115,6 +139,30 @@ def _synthesize_direct_reply(name: str, result: dict[str, Any]) -> str | None:
             lines.append(f"- {p.get('name')} ({p.get('label')}): {cuisine}{p.get('distance_km')} km")
         warn = f"\n{result['warning']}" if result.get("warning") else ""
         return "\n".join(lines) + warn
+    if name == "track_order":
+        oid = result.get("order_id") or "order"
+        status = result.get("status") or "UNKNOWN"
+        rest = result.get("restaurant_name") or "the restaurant"
+        eta = result.get("eta_minutes")
+        eta_part = f", ETA ~{eta} min" if eta is not None else ""
+        cancel_part = " Cancellable." if result.get("cancellable") else ""
+        return f"Order {oid} from {rest} is {status}{eta_part}.{cancel_part}"
+    if name == "cancel_order":
+        oid = result.get("order_id") or "order"
+        status = result.get("status") or "CANCELLED"
+        return f"Order {oid} is now {status}."
+    if name == "view_cart":
+        items = result.get("items") or []
+        if not items:
+            return "Your cart is empty."
+        item_desc = ", ".join(f"{it.get('quantity', 1)}x {it.get('name', 'item')}" for it in items)
+        rest = result.get("restaurant_name") or "the restaurant"
+        total = result.get("total", 0)
+        eta = result.get("eta_minutes", 0)
+        return f"Cart ({rest}): {item_desc}, ₹{total} total, about {eta} min."
+    if name == "search_restaurants":
+        if not (result.get("results") or []):
+            return "No safe open dishes matched your filters. Try widening the budget, ETA, or dish keyword."
     return None
 
 
@@ -129,14 +177,11 @@ def _extract_direct_order_args(message: str, user: dict[str, Any], gate: Confirm
     text = (message or "").strip().lower()
     if not text or "?" in text or len(text) > 120:
         return None
-    # Never bypass LLM for nuanced/risky/multi-clause phrasing
-    risky_words = (
-        "allergic", "allergy", "without", "instead", "swap", "change", "cancel",
-        "recommend", "suggest", "nearby", "real places", "how ", "what ", "why ",
-        "when ", "where ", "from ", "prawn", "egg fried rice", "less spicy", "milder",
-        "or ", "maybe",
-    )
-    if any(w in text for w in risky_words):
+    if re.search(
+        r"\b(?:allergic|allergy|without|instead|swap|change|cancel|recommend|suggest|nearby|how|what|why|when|where|from|prawn|milder|or|maybe|skip)\b"
+        r"|real places|egg fried rice|less spicy",
+        text,
+    ):
         return None
 
     args: dict[str, Any] = {"quantity": 1}
@@ -178,13 +223,59 @@ def _extract_direct_order_args(message: str, user: dict[str, Any], gate: Confirm
             has_constraint = True
             break
 
-    # Require either an explicit order cue OR a dish keyword + numeric constraint
     explicit_order_cue = bool(re.search(r"\b(?:order|place|something spicy|find me)\b", text))
     if not has_constraint or (not explicit_order_cue and "query" not in args):
         return None
     if user.get("allergens") and "peanut" in text and "no peanut" not in text:
         return None
     return args
+
+
+def _extract_direct_tool_call(
+    message: str, user: dict[str, Any], gate: ConfirmGateState
+) -> tuple[str, dict[str, Any]] | None:
+    """Route unambiguous single-intent requests directly through MCP -> api/domain (0 LLM tokens).
+
+    Nuanced, multi-clause, negation, allergy, or injection-like phrasing always stays on Gemini.
+    """
+    if gate.status == "previewed":
+        return None
+    raw = (message or "").strip()
+    if not raw or len(raw) > 120:
+        return None
+    text = raw.lower()
+    cleaned = re.sub(r"[!?.,]+$", "", text).strip()
+
+    # Never bypass Gemini when extra constraints, negations, or allergen nuances appear
+    if re.search(
+        r"\b(?:allergic|allergy|without|instead|swap|change|cancel|no|not|skip|prawn|milder|or|maybe|and|because|why|how)\b"
+        r"|egg fried rice|less spicy",
+        text,
+    ):
+        pass
+    else:
+        if cleaned in {"view cart", "show cart", "show my cart", "what's in my cart", "whats in my cart", "my cart", "cart"}:
+            return ("view_cart", {})
+        if re.fullmatch(
+            r"(?:what (?:real )?places are near me(?: right now)?|places near me|nearby places|show nearby places|restaurants near me)",
+            cleaned,
+        ):
+            return ("search_nearby_places", {})
+        rec_m = re.fullmatch(
+            r"(?:what do you recommend|recommend(?: me)?(?: something| dishes| food)?|suggest(?: me)?(?: something| dishes| food)?)"
+            r"(?: right now)?(?: (?:under|below|max|₹|rs\.?)\s*(\d{2,5}))?",
+            cleaned,
+        )
+        if rec_m:
+            args: dict[str, Any] = {}
+            if rec_m.group(1):
+                args["max_price"] = int(rec_m.group(1))
+            return ("recommend", args)
+
+    order_args = _extract_direct_order_args(message, user, gate)
+    if order_args is not None:
+        return ("quick_order_preview", order_args)
+    return None
 
 
 def _summarize_tool_call(name: str, args: dict[str, Any]) -> str:
@@ -514,6 +605,7 @@ class GenieAgent:
         timings: dict[str, Any] = {
             "auth_ms": auth_ms,
             "mcp_connect_ms": 0.0,
+            "mcp_connect_overlapped": False,
             "list_tools_ms": 0.0,
             "model_calls_ms": [],
             "tool_calls_ms": [],
@@ -577,9 +669,73 @@ class GenieAgent:
                 return
 
         # 3. Open ONE shared MCP session + ONE pooled HTTPX AsyncClient for the entire turn.
+        # When tool schemas are already cached and we're heading to Gemini, overlap MCP connect()
+        # with the first model call so general chat pays 0 ms and tool turns hide connect latency.
         async with AsyncExitStack() as stack:
             client = mcp_client or GenieMCPClient(bearer_token=bearer_token)
-            if hasattr(client, "__aenter__") and hasattr(client, "__aexit__"):
+            connect_task: asyncio.Task[None] | None = None
+            cached_tools: list[dict[str, Any]] | None = None
+            direct_call = (
+                _extract_direct_tool_call(message, user, gate)
+                if (decision == "pass_to_model" and not action and self.model.name not in ("fake-model", "local-planner"))
+                else None
+            )
+
+            if (
+                decision == "pass_to_model"
+                and direct_call is None
+                and hasattr(client, "connect")
+                and hasattr(client, "aclose")
+                and hasattr(client, "mcp_url")
+            ):
+                cached_tools = peek_cached_tools(str(client.mcp_url))
+                if cached_tools is not None:
+                    ready_evt = asyncio.Event()
+                    close_evt = asyncio.Event()
+                    owner_err: list[BaseException] = []
+
+                    async def _mcp_owner() -> None:
+                        try:
+                            await client.connect()
+                            ready_evt.set()
+                            await close_evt.wait()
+                        except BaseException as exc:
+                            owner_err.append(exc)
+                            ready_evt.set()
+                        finally:
+                            try:
+                                await client.aclose()
+                            except Exception:
+                                pass
+
+                    owner_task = asyncio.create_task(_mcp_owner())
+                    connect_task = owner_task
+                    timings["mcp_connect_overlapped"] = True
+
+                    async def _cleanup_overlapped() -> None:
+                        close_evt.set()
+                        if not ready_evt.is_set() and not owner_task.done():
+                            owner_task.cancel()
+                        try:
+                            await owner_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
+
+                    stack.push_async_callback(_cleanup_overlapped)
+
+            async def _ensure_connected() -> None:
+                nonlocal connect_task
+                if connect_task is not None:
+                    t_wait = time.perf_counter()
+                    await ready_evt.wait()
+                    if owner_err:
+                        raise owner_err[0]
+                    timings["mcp_connect_ms"] = getattr(client, "connect_ms", None) or round(
+                        (time.perf_counter() - t_wait) * 1000.0, 2
+                    )
+                    connect_task = None
+
+            if connect_task is None and hasattr(client, "__aenter__") and hasattr(client, "__aexit__"):
                 t_conn = time.perf_counter()
                 client = await stack.enter_async_context(client)
                 timings["mcp_connect_ms"] = getattr(client, "connect_ms", None) or round(
@@ -636,29 +792,32 @@ class GenieAgent:
                 }
                 return
 
-            # 3b. Direct zero-LLM path for unambiguous single-intent order requests
-            # (still runs strictly through MCP -> api/domain rules and stops at preview).
-            if decision == "pass_to_model" and not action and self.model.name not in ("fake-model", "local-planner"):
-                direct_args = _extract_direct_order_args(message, user, gate)
-                if direct_args is not None:
-                    yield {
-                        "type": "tool_call",
-                        "name": "quick_order_preview",
-                        "summary": _summarize_tool_call("quick_order_preview", direct_args),
-                        "arguments": direct_args,
-                    }
-                    tool_call_count += 1
-                    raw_res, call_ms = await _safe_call_tool(client, "quick_order_preview", direct_args)
-                    timings["tool_calls_ms"].append({"name": "quick_order_preview", "ms": call_ms})
-                    trimmed = trim_tool_result_for_model("quick_order_preview", raw_res)
-                    yield {
-                        "type": "tool_result",
-                        "name": "quick_order_preview",
-                        "summary": _summarize_tool_result("quick_order_preview", raw_res),
-                        "result": trimmed,
-                    }
-                    direct_reply = _synthesize_direct_reply("quick_order_preview", raw_res)
-                    if direct_reply is not None:
+            # 3b. Direct zero-LLM path for unambiguous single-intent requests
+            # (still executes strictly through MCP -> api/domain rules; orders stop at preview).
+            if direct_call is not None:
+                d_name, d_args = direct_call
+                yield {
+                    "type": "tool_call",
+                    "name": d_name,
+                    "summary": _summarize_tool_call(d_name, d_args),
+                    "arguments": d_args,
+                }
+                tool_call_count += 1
+                raw_res, call_ms = await _safe_call_tool(client, d_name, d_args)
+                timings["tool_calls_ms"].append({"name": d_name, "ms": call_ms})
+                trimmed = trim_tool_result_for_model(d_name, raw_res)
+                yield {
+                    "type": "tool_result",
+                    "name": d_name,
+                    "summary": _summarize_tool_result(d_name, raw_res),
+                    "result": trimmed,
+                }
+                cards = _extract_cards(d_name, raw_res)
+                if cards:
+                    yield {"type": "cards", "source_tool": d_name, "cards": cards}
+                direct_reply = _synthesize_direct_reply(d_name, raw_res)
+                if direct_reply is not None:
+                    if d_name == "quick_order_preview" and "error" not in raw_res:
                         if raw_res.get("cart"):
                             yield {"type": "cart_update", "cart": raw_res["cart"]}
                         prv = raw_res.get("preview")
@@ -667,27 +826,33 @@ class GenieAgent:
                             gate.on_preview(prv)
                             yield {"type": "preview", "preview": prv}
                             yield {"type": "gate", "gate_state": gate.to_dict()}
-                        _mark_ttft()
-                        yield {"type": "text", "delta": direct_reply}
-                        yield {
-                            "type": "done",
-                            "reply": direct_reply,
-                            "gate_state": gate.to_dict(),
-                            "tool_calls": tool_call_count,
-                            "input_tokens": 0,
-                            "output_tokens": 0,
-                            "model": "direct-mcp",
-                            "latency_ms": int((time.perf_counter() - started) * 1000),
-                            "timings": _finalize_timings(),
-                        }
-                        return
-                    # If direct quick_order_preview returned an error, fall through to the LLM with zero lost safety!
+                    elif d_name == "view_cart" and "error" not in raw_res:
+                        yield {"type": "cart_update", "cart": raw_res}
+                    _mark_ttft()
+                    yield {"type": "text", "delta": direct_reply}
+                    yield {
+                        "type": "done",
+                        "reply": direct_reply,
+                        "gate_state": gate.to_dict(),
+                        "tool_calls": tool_call_count,
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "model": "direct-mcp",
+                        "latency_ms": int((time.perf_counter() - started) * 1000),
+                        "timings": _finalize_timings(),
+                    }
+                    return
+                # If direct MCP call returned a non-hard-block error, fall through to Gemini safely!
 
             pooled_http = _get_pooled_http_client()
 
-            t_list = time.perf_counter()
-            all_tools = await client.list_tools()
-            timings["list_tools_ms"] = round((time.perf_counter() - t_list) * 1000.0, 2)
+            if cached_tools is not None:
+                all_tools = cached_tools
+                timings["list_tools_ms"] = 0.0
+            else:
+                t_list = time.perf_counter()
+                all_tools = await client.list_tools()
+                timings["list_tools_ms"] = round((time.perf_counter() - t_list) * 1000.0, 2)
             model_tools = [t for t in all_tools if t.get("name") not in STRIPPED_MODEL_TOOLS]
 
             system_prompt = build_system_prompt(user)
@@ -798,6 +963,9 @@ class GenieAgent:
                         "arguments": tc.arguments,
                     }
 
+                # Ensure overlapped MCP session finished connecting before invoking any tool.
+                await _ensure_connected()
+
                 # Execute concurrently ONLY when every call is in the explicit READ_ONLY_TOOLS allow-list.
                 can_parallel = len(runnable) > 1 and all(tc.name in READ_ONLY_TOOLS for tc in runnable)
                 if can_parallel:
@@ -856,12 +1024,11 @@ class GenieAgent:
                 if hit_cap:
                     break
 
-                # Eliminate the 2nd LLM synthesis round trip for single happy-path tool calls
-                # where the verified payload already contains everything the user needs.
+                # Eliminate the 2nd LLM synthesis round trip for single deterministic tool calls
+                # (happy paths and hard safety blocks) where the verified payload has everything needed.
                 if (
                     self.model.name != "fake-model"
                     and len(runnable) == 1
-                    and "error" not in outcomes[0][0]
                 ):
                     synthesized = _synthesize_direct_reply(runnable[0].name, outcomes[0][0])
                     if synthesized is not None:
