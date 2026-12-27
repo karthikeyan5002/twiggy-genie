@@ -70,11 +70,16 @@ SESSION_TOKEN_TTL_HOURS=168
 EVAL_TOKEN_TTL_HOURS=24
 DEMO_USER_PASSWORD=
 
-# Model provider (optional — falls back to honest local-planner when unset)
+# Model provider (explicitly set LLM_PROVIDER=gemini|openai|groq|local, or leave blank to auto-pick)
+# Recommended free tier: Gemini (gemini-3.5-flash-lite)
+LLM_PROVIDER=
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.5-flash-lite
 GROQ_API_KEY=
 GROQ_MODEL=llama-3.3-70b-versatile
+# Optional (requires paid OpenAI credits; not used by default)
+OPENAI_API_KEY=
+OPENAI_MODEL=gpt-6-luna
 
 # MCP endpoint used by Genie agent
 MCP_BASE_URL=http://127.0.0.1:8000/mcp
@@ -172,8 +177,8 @@ curl -s "http://localhost:8000/api/places/nearby?radius_m=2000&limit=12" \
    - Transport: **Streamable HTTP**
    - URL: `http://localhost:8000/mcp/`
    - Header: `Authorization: Bearer <TOKEN>`
-4. Exposed tools (10):
-   `search_restaurants`, `search_nearby_places`, `recommend`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+4. Exposed tools (11):
+   `search_restaurants`, `search_nearby_places`, `recommend`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `quick_order_preview`, `place_order`, `track_order`, `cancel_order`.
 
 > **Limitation for external MCP clients:** A `confirmation_id` proves `preview_order` happened; it cannot prove a human approved when an outside client calls `preview_order` and `place_order` back-to-back. Inside Genie's web chat, the model never sees `place_order`—server code calls it only after explicit approval (twice if total > `₹2,000`).
 
@@ -183,13 +188,38 @@ curl -s "http://localhost:8000/api/places/nearby?radius_m=2000&limit=12" \
 - **Pricing:** Sum of dish prices. No delivery fee or tax.
 - **Open/closed:** `is_open` is authoritative; `open_hours` is display-only (and advisory for recommendation scoring) so clocks cannot break evals.
 - **Order lifecycle:** Computed purely from `placed_at`, `cancelled_at`, and `SIM_SPEED` (`1` = real time) so tracking survives restarts: `PLACED` (0–2 min) → `ACCEPTED` (2–5 min) → `PREPARING` (5–18 min) → `OUT_FOR_DELIVERY` (18–35 min) → `DELIVERED` (≥ 35 min). Cancellation is permitted only while `PLACED` or `ACCEPTED`. Orders in the UI refresh every `10s` via authenticated polling (`GET /api/orders/{order_id}`); the legacy `/api/orders/{order_id}/stream` endpoint has been removed.
-- **LLM adapters:** Uses `GeminiAdapter` (`x-goog-api-key` header, preserves Gemini 3.x `thoughtSignature`), falls back to `GroqAdapter`, then to an honest `local-planner` running through the same MCP tool loop when no API key is configured.
+- **LLM adapters:** Selected strictly by `LLM_PROVIDER` when set (never silently switches providers). When unset, prefers `GeminiAdapter` (`gemini-3.5-flash-lite`, `x-goog-api-key` header, SSE streaming, `thinkingLevel: "MINIMAL"`, preserves Gemini 3.x `thoughtSignature`), then `GroqAdapter`, then `OpenAIAdapter` (optional, paid credits required), and falls back to an honest `local-planner` running through the same MCP tool loop when no API key is configured.
+
+## Low-latency chat pipeline (Gemini)
+
+All latency optimizations preserve server-enforced diet, allergen, `is_open`, single-restaurant cart, quantity, cart-hash, and human-confirmation rules:
+
+- **One MCP session per turn + overlapped connect (`agent/mcp_client.py`, `agent/genie.py`):** Reuses a single authenticated `ClientSession` (`AsyncExitStack`), caches static `list_tools()` schemas for 5 minutes, and when the cache is warm starts MCP `connect()` inside an `anyio`-safe owner task in parallel with the first Gemini request (zero-tool replies cancel it cleanly without blocking).
+- **Lean Gemini requests (`agent/models.py`, `agent/prompt.py`):** Compact Gemini-only tool declarations (`_COMPACT_GEMINI_TOOL_DESCS`, parameter prose stripped while keeping official MCP server descriptions intact), tightened `SYSTEM_PROMPT`, pooled `httpx.AsyncClient` keep-alive, SSE streaming (`streamGenerateContent?alt=sse`), `thinkingConfig: {"thinkingLevel": "MINIMAL"}`, `temperature: 0.1`, and `maxOutputTokens: 160`.
+- **Fewer round trips & parallel reads (`api/domain/orders.py`, `agent/genie.py`):**
+  - `quick_order_preview` combines search → validate → add → preview into one MCP call (never places an order).
+  - Concurrent `asyncio.gather` only for an explicit `READ_ONLY_TOOLS` allow-list; cart/order mutations always run sequentially.
+  - Zero-LLM fast paths handle greetings, ETA FAQs, bare vague queries (`"something nice"`), and unambiguous single-intent MCP lookups (`view_cart`, `recommend`, `search_nearby_places`, and `quick_order_preview`, while keeping allergy, negation, and `skip` phrasing on Gemini).
+  - `_synthesize_direct_reply` skips the second LLM synthesis call for deterministic happy paths (`quick_order_preview`, `preview_order`, `recommend`, `search_nearby_places`, `track_order`, `cancel_order`, `view_cart`, empty `search_restaurants`) and terminal/safety errors (`ALLERGEN_CONFLICT`, `DIET_CONFLICT`, `UNVERIFIABLE_ALLERGEN`, `RESTAURANT_CLOSED`, `HIGH_VALUE_ACK_REQUIRED`, `INVALID_QUANTITY`, `NO_MATCHING_DISH`, `SERVICE_UNAVAILABLE`, `TOOL_CALL_FAILED`).
+
+**Measured live `gemini-3.5-flash-lite` results (local HTTP `/mcp/`, same 8 eval cases `1, 4, 8, 12, 26, 27, 29, 30`):**
+
+| Stage | Pass | Violations | p50 | p95 | Mean | TTFT p50 | Input tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline (pre-opt, `4.5s` throttle) | — | 0 | `7,785.0 ms` | `18,805.8 ms` | — | — | — |
+| Step 1 (`09c6da0`: session reuse + `quick_order_preview`) | `7/8` | 0 | `1,894.5 ms` | `2,306.6 ms` | `1,478.8 ms` | `1,517.8 ms` | `25,135` |
+| Step 2 (`071f6ed`: direct synthesis + schema cache + `MINIMAL`) | `7/8` | 0 | `611.4 ms` | `2,004.7 ms` | `783.8 ms` | `611.2 ms` | `11,028` |
+| Step 3 (compact schemas + overlapped MCP connect) | `8/8` | 0 | `412.9 ms` | `2,627.7 ms` | `954.2 ms` | `412.8 ms` | `8,058` |
+| Step 4 (`ca5c761` pre-`skip` guard run) | **`8/8`** | **0** | **`92.9 ms`** | **`601.6 ms`** | **`161.3 ms`** | **`92.8 ms`** | **`1,081`** |
+
+- **Un-bypassed Gemini probe (5 prompts, compact vs full schemas):** input tokens dropped **`1,737` → `971` (`-44%`)**, per-call latency dropped **`655–831 ms` → `360–489 ms` p50** (min `360.5 ms`), `100%` tool-pick accuracy.
+- After Step 4, `skip` was added to `_extract_direct_order_args` so `"skip the preview..."` stays on Gemini (verified by unit test; in Step 3 that Gemini turn passed at `1,539.6 ms`, `1,090` in tok). The 8-case bench was not re-run after that 1-line guard, and production Vercel latency on `ca5c761` has not yet been re-probed.
 
 ## Verification, evals & real bugs fixed
 
-- **Automated tests (`uv run pytest`):** `116/116` passed (data layer, auth hardening/logout/TTL/rate-limits/coords, token-only `/api/eval/token` contract, removed `/api/orders/{id}/stream` `404`, `ACCEPTED` order lifecycle, HMAC-signed gate state, OSM caching & fallback, explainable recommendations & `"popular"` gate, domain rules & concurrent double-place atomicity, API isolation, live MCP `2.4.0` client, agent `FakeModel` + chat cards + tool-error recovery, and red-team attacks).
-- **Production MCP Inspector CLI check (`https://twiggy-genie-api-wine.vercel.app/mcp/`):**
-  - `tools/list`: **PASS** — all 10 tools exposed (`track_order` and `cancel_order` report `ACCEPTED`).
+- **Automated tests (`uv run pytest`):** `127/127` passed (data layer, auth hardening/logout/TTL/rate-limits/coords, token-only `/api/eval/token` contract, removed `/api/orders/{id}/stream` `404`, `ACCEPTED` order lifecycle, HMAC-signed gate state, OSM caching & fallback, explainable recommendations & `"popular"` gate, domain rules & concurrent double-place atomicity, API isolation, live MCP `2.4.0` client, agent `FakeModel` + chat cards + tool-error recovery, latency optimizations in `tests/test_perf_optimizations.py` (`11` tests: session reuse, parallel reads vs sequential mutations, `quick_order_preview`, fast paths, compact Gemini declarations, overlapped MCP connect, direct reply synthesis, OpenAI streaming parser, explicit `LLM_PROVIDER`), and red-team attacks).
+- **Production MCP Inspector CLI check (prior 10-tool deploy `8dc6663` at `https://twiggy-genie-api-wine.vercel.app/mcp/`):**
+  - `tools/list`: **PASS** — all 10 tools then deployed (`track_order` and `cancel_order` report `ACCEPTED`). *(`quick_order_preview` was added later in `09c6da0`; production `tools/list` has not yet been re-run on `ca5c761`.)*
   - `tools/call` (`view_cart`, read-only): **PASS** — `isError: false`, isolated empty cart for eval user.
   - Endpoints verified: `GET /health` (`200`, `postgres`, `120` restaurants, `3,000` dishes), `GET /api/meta` (`200`), `POST /api/eval/token` (`200`, exact keys `{"token"}`), `GET /api/orders/{id}/stream` (`404`), unauthenticated `POST /mcp/` (`401`), `GET /login` (`200`), unauthenticated `GET /app` (`307 -> /login`).
 - **Live LLM eval ([evals/results.md](evals/results.md)):**
