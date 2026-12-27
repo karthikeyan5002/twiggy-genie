@@ -3,7 +3,7 @@
 Every claim below points directly to a file and function in this repository.
 
 ## Components
-- **Commerce & Auth API** (`api/main.py`, `api/auth.py`, `api/config.py`): FastAPI service handling Argon2 signup/login, `POST /api/auth/logout` revocation, rate-limited `/api/auth/login`, `/api/auth/signup`, and `/api/eval/token`, profile updates (including validated `lat`/`lng`), search, nearby OpenStreetMap places, geocoding, explainable recommendations, menus, carts, order preview/place/cancel, SSE order tracking (`/api/orders/{id}/stream`), and SSE chat (`/api/chat`).
+- **Commerce & Auth API** (`api/main.py`, `api/auth.py`, `api/config.py`): FastAPI service handling Argon2 signup/login, `POST /api/auth/logout` revocation, rate-limited `/api/auth/login`, `/api/auth/signup`, and `/api/eval/token`, profile updates (including validated `lat`/`lng`), search, nearby OpenStreetMap places, geocoding, explainable recommendations, menus, carts, order preview/place/track/cancel, and SSE chat (`/api/chat`).
 - **Domain layer** (`api/domain/`): sole owner of business rules. REST routes and MCP tools are thin wrappers.
   - `api/domain/eta.py`: Haversine distance, 30 km/h constant, city-centre defaults.
   - `api/domain/rules.py`: diets (`veg`, `jain`, `eggetarian`, `nonveg`), allergen normalization/synonyms, unverifiable allergen blocking, `is_open` check, single-restaurant cart, quantity bounds (`1–50`), and `> ₹2,000` threshold.

@@ -93,7 +93,7 @@ export const api = {
     city: string;
     budget: number | null;
   }) =>
-    request<{ token: string; user: UserProfile }>("/api/eval/token", {
+    request<{ token: string }>("/api/eval/token", {
       method: "POST",
       body: JSON.stringify(body),
     }),

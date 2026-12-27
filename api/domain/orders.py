@@ -24,12 +24,12 @@ PREVIEW_TTL_MINUTES = 10
 # Order lifecycle milestones in simulated minutes elapsed since placed_at.
 ORDER_STAGES: list[tuple[float, str, str]] = [
     (0.0, "PLACED", "Order received by Twiggy."),
-    (2.0, "CONFIRMED", "Restaurant accepted your order."),
+    (2.0, "ACCEPTED", "Restaurant accepted your order."),
     (5.0, "PREPARING", "Kitchen is preparing your dishes."),
     (18.0, "OUT_FOR_DELIVERY", "Rider picked up your order and is on the way."),
     (35.0, "DELIVERED", "Order delivered."),
 ]
-CANCELLABLE_STATUSES = frozenset({"PLACED", "CONFIRMED"})
+CANCELLABLE_STATUSES = frozenset({"PLACED", "ACCEPTED"})
 
 
 def _default_clock() -> datetime:
@@ -520,7 +520,7 @@ def cancel_order(
                 code="CANCEL_NOT_ALLOWED",
                 message=f"Cannot cancel an order that is already {status}.",
                 rule="cancel_before_preparing",
-                next_step="Orders can only be cancelled while PLACED or CONFIRMED.",
+                next_step="Orders can only be cancelled while PLACED or ACCEPTED.",
                 status_code=409,
                 details={"current_status": status},
             )

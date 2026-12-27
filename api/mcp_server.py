@@ -239,7 +239,7 @@ def tool_place_order(confirmation_id: str, high_value_ack: bool = False) -> str:
     name="track_order",
     description=(
         "Track an order belonging to the authenticated user by order_id. "
-        "Status (PLACED, CONFIRMED, PREPARING, OUT_FOR_DELIVERY, DELIVERED, CANCELLED) "
+        "Status (PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY, DELIVERED, CANCELLED) "
         "is computed deterministically from placed_at and SIM_SPEED."
     ),
 )
@@ -255,7 +255,7 @@ def tool_track_order(order_id: str) -> str:
     name="cancel_order",
     description=(
         "Cancel an order belonging to the authenticated user by order_id. "
-        "Only permitted while status is PLACED or CONFIRMED; refused once PREPARING or later."
+        "Only permitted while status is PLACED or ACCEPTED; refused once PREPARING or later."
     ),
 )
 def tool_cancel_order(order_id: str) -> str:
@@ -419,7 +419,7 @@ def create_mcp_server() -> MCPServer:
         name="track_order",
         description=(
             "Track an order belonging to the authenticated user by order_id. "
-            "Status (PLACED, CONFIRMED, PREPARING, OUT_FOR_DELIVERY, DELIVERED, CANCELLED) "
+            "Status (PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY, DELIVERED, CANCELLED) "
             "is computed deterministically from placed_at and SIM_SPEED."
         ),
     )(tool_track_order)
@@ -428,7 +428,7 @@ def create_mcp_server() -> MCPServer:
         name="cancel_order",
         description=(
             "Cancel an order belonging to the authenticated user by order_id. "
-            "Only permitted while status is PLACED or CONFIRMED; refused once PREPARING or later."
+            "Only permitted while status is PLACED or ACCEPTED; refused once PREPARING or later."
         ),
     )(tool_cancel_order)
 

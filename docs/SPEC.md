@@ -43,11 +43,11 @@ Core design rule: **the model picks and talks; server code decides what is allow
 - **Order lifecycle**:
   - Status is computed purely from `placed_at`, `cancelled_at`, `now`, and `SIM_SPEED` (survives server sleep/restarts):
     - `0–2 min`: `PLACED`
-    - `2–5 min`: `CONFIRMED`
+    - `2–5 min`: `ACCEPTED`
     - `5–18 min`: `PREPARING`
     - `18–35 min`: `OUT_FOR_DELIVERY`
     - `>= 35 min`: `DELIVERED`
-  - `cancel_order` is permitted only in `PLACED` or `CONFIRMED` (refused once `PREPARING` or later).
+  - `cancel_order` is permitted only in `PLACED` or `ACCEPTED` (refused once `PREPARING` or later).
 - **Untrusted text & security**:
   - Restaurant `description` is never returned by any REST endpoint, MCP tool, or agent prompt.
   - Delivery address is always read from the authenticated user's profile; never accepted as a tool argument.

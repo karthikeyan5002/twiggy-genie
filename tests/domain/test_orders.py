@@ -185,10 +185,10 @@ def test_cancel_allowed_before_preparing_and_refused_after(temp_db: Database, cl
     preview = preview_order(user, db=temp_db, clock=clock)
     order = place_order(user, preview["confirmation_id"], db=temp_db, clock=clock, sim_speed=1.0)
 
-    # At t=3m it is CONFIRMED -> cancellable
+    # At t=3m it is ACCEPTED -> cancellable
     clock.advance(minutes=3)
     tracked = track_order(user, order["order_id"], db=temp_db, clock=clock, sim_speed=1.0)
-    assert tracked["status"] == "CONFIRMED"
+    assert tracked["status"] == "ACCEPTED"
     cancelled = cancel_order(user, order["order_id"], db=temp_db, clock=clock, sim_speed=1.0)
     assert cancelled["status"] == "CANCELLED"
 

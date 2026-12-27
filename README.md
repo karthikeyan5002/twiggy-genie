@@ -31,7 +31,7 @@ Diet rules (`veg`, `jain`, `eggetarian`, `nonveg`), allergen blocking (including
   - Argon2 password hashing, peppered SHA-256 token hashes, expiring session tokens (`SESSION_TOKEN_TTL_HOURS=168`, `EVAL_TOKEN_TTL_HOURS=24`), server-side `POST /api/auth/logout` revocation, and sliding-window rate limits on `/api/auth/login`, `/api/auth/signup`, and `/api/eval/token`.
   - Every cart, preview, order, and order-event query filters by `user_id`.
 - **Web app (`web/`, Next.js `15.5.31` + TypeScript + Tailwind)**
-  - Screens: Sign in / Auth, **Nearby** (browser geolocation + typed-area geocoding fallback + explained recommendations + `All` / `Demo (orderable)` / `Discover only` filter), **Place & Menu** (safe-only toggle, allergen block reasons), **Chat** (streaming SSE replies, collapsed expandable tool traces, inline actionable dish & place cards, Confirm/Change preview cards, optional browser voice input), **Browse**, **Cart**, **Orders** (live SSE tracking + cancel before `PREPARING`), and **Profile**.
+  - Screens: Sign in / Auth, **Nearby** (browser geolocation + typed-area geocoding fallback + explained recommendations + `All` / `Demo (orderable)` / `Discover only` filter), **Place & Menu** (safe-only toggle, allergen block reasons), **Chat** (streaming SSE replies, collapsed expandable tool traces, inline actionable dish & place cards, Confirm/Change preview cards, optional browser voice input), **Browse**, **Cart**, **Orders** (10s auto-refresh polling + cancel before `PREPARING`), and **Profile**.
   - Loading, empty, error, and global offline states, plus keyboard focus outlines and theme switcher (`Light` / `Dark` / `Neon`).
 
 ## Repository layout

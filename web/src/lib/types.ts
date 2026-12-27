@@ -113,7 +113,7 @@ export interface Order {
   eta_minutes: number;
   delivery_address: string;
   delivery_city: string;
-  status: "PLACED" | "CONFIRMED" | "PREPARING" | "OUT_FOR_DELIVERY" | "DELIVERED" | "CANCELLED";
+  status: "PLACED" | "ACCEPTED" | "PREPARING" | "OUT_FOR_DELIVERY" | "DELIVERED" | "CANCELLED";
   elapsed_sim_minutes: number;
   cancellable: boolean;
   high_value_acked: boolean;

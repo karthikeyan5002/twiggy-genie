@@ -25,6 +25,8 @@ def test_eval_token_and_user_isolation(temp_db: Database) -> None:
         a = client.post("/api/eval/token", json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 400})
         b = client.post("/api/eval/token", json={"diet": "nonveg", "allergens": [], "city": "Mumbai"})
         assert a.status_code == 200 and b.status_code == 200
+        assert set(a.json().keys()) == {"token"}
+        assert set(b.json().keys()) == {"token"}
         tok_a = a.json()["token"]
         tok_b = b.json()["token"]
 
@@ -87,3 +89,10 @@ def test_argon2_signup_and_login(temp_db: Database) -> None:
         prof = client.get("/api/profile", headers={"Authorization": f"Bearer {tok}"})
         assert prof.status_code == 200
         assert prof.json()["city"] == "Chennai"
+
+
+def test_order_stream_endpoint_removed(temp_db: Database) -> None:
+    with TestClient(app) as client:
+        tok = client.post("/api/eval/token", json={"diet": "veg", "city": "Bengaluru"}).json()["token"]
+        r = client.get("/api/orders/ord_missing/stream", headers={"Authorization": f"Bearer {tok}"})
+        assert r.status_code == 404

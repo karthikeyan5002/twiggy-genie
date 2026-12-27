@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
@@ -196,7 +195,7 @@ def eval_token(body: EvalTokenRequest, request: Request) -> dict[str, Any]:
         is_eval=True,
         label="eval",
     )
-    return {"token": token, "user": user}
+    return {"token": token}
 
 
 @app.post("/api/auth/signup")
@@ -439,38 +438,6 @@ def api_get_order(order_id: str, user: dict[str, Any] = Depends(require_user)) -
 @app.post("/api/orders/{order_id}/cancel")
 def api_cancel_order(order_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     return cancel_order(user, order_id, sim_speed=get_settings().sim_speed)
-
-
-@app.get("/api/orders/{order_id}/stream")
-async def api_stream_order(
-    order_id: str,
-    token: str | None = Query(default=None),
-    authorization: str | None = Header(default=None),
-) -> StreamingResponse:
-    # Support both Authorization header and ?token= query param for browser EventSource.
-    user = resolve_bearer_token(authorization or token)
-    # Validate ownership before opening stream
-    initial = track_order(user, order_id, sim_speed=get_settings().sim_speed)
-
-    async def event_generator() -> AsyncIterator[str]:
-        last_status: str | None = None
-        current = initial
-        for _ in range(120):
-            if current["status"] != last_status:
-                last_status = current["status"]
-                yield f"event: status\ndata: {json.dumps(current, ensure_ascii=False)}\n\n"
-            else:
-                yield f"event: heartbeat\ndata: {json.dumps({'status': current['status'], 'elapsed_sim_minutes': current['elapsed_sim_minutes']})}\n\n"
-            if current["status"] in ("DELIVERED", "CANCELLED"):
-                break
-            await asyncio.sleep(2.0)
-            current = track_order(user, order_id, sim_speed=get_settings().sim_speed)
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
 
 
 # ---- Genie Agent SSE Chat ----

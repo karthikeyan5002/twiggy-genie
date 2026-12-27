@@ -1,8 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { API_BASE, api, ApiError, formatRupees, formatTime } from "@/lib/api";
+import { useEffect, useRef, useState } from "react";
+import { api, ApiError, formatRupees, formatTime } from "@/lib/api";
 import type { Order } from "@/lib/types";
+
+const POLL_INTERVAL_MS = 10_000;
+
+function isTerminalStatus(status: Order["status"]): boolean {
+  return status === "DELIVERED" || status === "CANCELLED";
+}
 
 interface OrdersPanelProps {
   token: string;
@@ -22,47 +28,73 @@ function LiveOrderCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [streamState, setStreamState] = useState<"live" | "done" | "idle">("idle");
+  const [pollState, setPollState] = useState<"polling" | "done" | "idle">(
+    isTerminalStatus(order.status) ? "done" : "idle"
+  );
+  const inFlightRef = useRef(false);
+  const onOrderUpdatedRef = useRef(onOrderUpdated);
 
   useEffect(() => {
-    if (order.status === "DELIVERED" || order.status === "CANCELLED") {
-      setStreamState("done");
+    onOrderUpdatedRef.current = onOrderUpdated;
+  }, [onOrderUpdated]);
+
+  useEffect(() => {
+    if (isTerminalStatus(order.status)) {
+      setPollState("done");
       return;
     }
 
-    const url = `${API_BASE}/api/orders/${encodeURIComponent(order.order_id)}/stream?token=${encodeURIComponent(token)}`;
-    const es = new EventSource(url);
-    setStreamState("live");
+    let cancelled = false;
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+    setPollState("polling");
 
-    es.addEventListener("status", (ev) => {
-      try {
-        const next = JSON.parse((ev as MessageEvent).data) as Order;
-        onOrderUpdated(next);
-        if (next.status === "DELIVERED" || next.status === "CANCELLED") {
-          setStreamState("done");
-          es.close();
-        }
-      } catch {
-        // ignore parse error
+    const stopPolling = () => {
+      if (intervalId !== null) {
+        clearInterval(intervalId);
+        intervalId = null;
       }
-    });
-
-    es.onerror = () => {
-      setStreamState("idle");
-      es.close();
     };
+
+    const fetchLatest = async () => {
+      if (cancelled || inFlightRef.current) return;
+      inFlightRef.current = true;
+      try {
+        const next = await api.getOrder(token, order.order_id);
+        if (cancelled) return;
+        setError(null);
+        onOrderUpdatedRef.current(next);
+        if (isTerminalStatus(next.status)) {
+          setPollState("done");
+          stopPolling();
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setError(
+          err instanceof ApiError ? err.message : "Could not refresh order status. Retrying shortly."
+        );
+      } finally {
+        inFlightRef.current = false;
+      }
+    };
+
+    void fetchLatest();
+    intervalId = setInterval(() => {
+      void fetchLatest();
+    }, POLL_INTERVAL_MS);
 
     return () => {
-      es.close();
+      cancelled = true;
+      stopPolling();
+      inFlightRef.current = false;
     };
-  }, [order.order_id, order.status, token, onOrderUpdated]);
+  }, [order.order_id, order.status, token]);
 
   async function handleCancel() {
     setBusy(true);
     setError(null);
     try {
       const updated = await api.cancelOrder(token, order.order_id);
-      onOrderUpdated(updated);
+      onOrderUpdatedRef.current(updated);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not cancel this order.");
     } finally {
@@ -89,8 +121,8 @@ function LiveOrderCard({
             >
               {order.status.replace(/_/g, " ")}
             </span>
-            {streamState === "live" && (
-              <span className="text-[11px] text-muted">live updates</span>
+            {pollState === "polling" && (
+              <span className="text-[11px] text-muted">auto refresh</span>
             )}
           </div>
           <p className="text-xs text-muted mt-1 font-mono tabular-nums">
